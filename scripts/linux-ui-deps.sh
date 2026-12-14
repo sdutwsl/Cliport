@@ -9,9 +9,17 @@ apt-get "${opts[@]}" -y --download-only --no-install-recommends install libayata
 for file in "$root"/debs/*.deb; do
   test -f "$file" && dpkg-deb -x "$file" "$root"
 done
-find "$root/usr" -name '*.pc' -exec sed -i "s|^prefix=/usr|prefix=$root/usr|" {} +
+# Some .pc files use absolute includedir/libdir or compiler flags and bypass prefix.
+find "$root/usr" -name '*.pc' -exec sed -i "s|/usr|$root/usr|g" {} +
 lib="$root/usr/lib/x86_64-linux-gnu"
-echo "PKG_CONFIG_PATH=$lib/pkgconfig:$root/usr/share/pkgconfig" >> "$GITHUB_ENV"
+export PKG_CONFIG_PATH="$lib/pkgconfig:$root/usr/share/pkgconfig"
+echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+for flag in $(pkg-config --cflags-only-I gtk+-3.0 ayatana-appindicator3-0.1); do
+  if ! test -d "${flag#-I}"; then
+    echo "Missing include directory $flag" >&2
+    exit 1
+  fi
+done
 echo "LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
 echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
 echo "CPATH=$root/usr/include:$root/usr/include/x86_64-linux-gnu" >> "$GITHUB_ENV"

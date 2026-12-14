@@ -41,16 +41,22 @@ class Instance:
         if wayland:
             config = runtime / "sway.conf"
             config.write_text("xwayland disable\noutput * resolution 800x600\n")
-            self.env.update(WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
+            self.env.update(XDG_SESSION_TYPE="wayland", WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
             self.spawn(["sway", "-c", str(config)])
             socket = wait(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None))
             self.env["WAYLAND_DISPLAY"] = socket.name
+            # The display socket can appear seconds before wlroots exposes a seat.
+            ipc = wait(lambda: next((p for p in runtime.glob("sway-ipc.*.sock") if p.is_socket()), None))
+            seats = sp.check_output(["swaymsg", "-s", str(ipc), "-r", "-t", "get_seats"],
+                                    env=self.env, timeout=20)
+            assert json.loads(seats), "headless compositor did not create a seat"
         else:
             child = self.spawn(["Xvfb", "-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"], stdout=sp.PIPE)
             number = child.stdout.readline().decode().strip()
             assert number.isdigit()
             self.env["DISPLAY"] = ":" + number
         self.copy("private at startup")
+        wait(lambda: self.paste() == b"private at startup")
         self.cmd = [options.bin, "--data-dir", str(self.dir)]
         self.daemon = self.spawn([*self.cmd, "daemon", "--name", name, "--receive-files", "--share-files",
                                   *([] if options.mdns else ["--no-mdns"])])
@@ -77,7 +83,7 @@ class Instance:
     def paste(self, mime="text/plain"):
         cmd = ["wl-paste", "-n", "--type", mime] if self.wayland else [
             "xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING" if mime == "text/plain" else mime]
-        return sp.run(cmd, env=self.env, capture_output=True, timeout=3).stdout
+        return sp.run(cmd, env=self.env, capture_output=True, timeout=6).stdout
 
 
 def run(root, stack):
@@ -96,7 +102,14 @@ def run(root, stack):
     wait(lambda: any(p["online"] for p in a.call("status")["trusted"]))
     assert a.call("read") is None and b.call("read") is None
     a.copy("Cliport 你好")
-    wait(lambda: b.paste() == "Cliport 你好".encode())
+    try:
+        wait(lambda: b.paste() == "Cliport 你好".encode())
+    except TimeoutError:
+        for client in (a, b):
+            state = client.call("status")
+            print({k: state.get(k) for k in ("sent", "received", "warning", "paused")},
+                  "clipboard size", len(client.paste()), flush=True)
+        raise
     b.copy("two-way")
     wait(lambda: a.paste() == b"two-way")
     time.sleep(1.2)
