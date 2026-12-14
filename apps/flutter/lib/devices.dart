@@ -83,7 +83,9 @@ extension _Devices on _DashboardState {
                                 Text(
                                   state!['relay'] == null
                                       ? '局域网 · 加密同步'
-                                      : '允许远程连接 · 加密同步',
+                                      : state!['relay_connected'] == true
+                                      ? '中继已连接 · 加密同步'
+                                      : '正在连接中继',
                                   style: const TextStyle(
                                     color: Color(0xffa5efd3),
                                     fontSize: 13,

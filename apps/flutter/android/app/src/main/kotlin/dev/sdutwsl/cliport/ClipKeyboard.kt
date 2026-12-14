@@ -67,7 +67,7 @@ class ClipKeyboard : InputMethodService() {
         }
         button("粘贴最新同步文本") {
             runCommand(JSONObject().put("op","read")) {
-                val text = it.optString("text","")
+                val text = it.opt("text") as? String ?: ""
                 if (text.isEmpty()) status.text = "暂无文本"
                 else currentInputConnection?.commitText(text,1)
             }
@@ -78,7 +78,8 @@ class ClipKeyboard : InputMethodService() {
         val prefs = File(filesDir, "preferences.json")
         val config = runCatching { JSONObject(prefs.readText()) }.getOrElse { JSONObject() }
         config.put("dir", File(filesDir,"profile").path)
-            .put("platform","Android").put("text_only",true)
+            .put("platform","Android")
+        if (!config.has("text_only")) config.put("text_only", true)
         runCommand(JSONObject().put("op","start").put("config",config)) {
             status.text = "Cliport · ${it.optString("name")}"
         }

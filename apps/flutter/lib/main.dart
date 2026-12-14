@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -47,6 +48,7 @@ class _DashboardState extends State<Dashboard>
   Json? state;
   String? problem;
   String? applied;
+  String? pastedHtml;
   String? baseline;
   bool polling = false;
   bool active = true;
@@ -56,6 +58,8 @@ class _DashboardState extends State<Dashboard>
   int tab = 0;
   Timer? timer;
   List<Json> history = [];
+  List<Json> inbox = [];
+  bool get rich => state?['text_only'] == false;
   static const sections = ['设备', '发送', '设置'];
   static const icons = [
     Icons.devices_rounded,
@@ -153,6 +157,8 @@ class _DashboardState extends State<Dashboard>
       }
       if (!mounted) return;
       ready = true;
+      baseline = null;
+      applied = null;
       await refresh();
       if (!mounted) return;
       timer = Timer.periodic(
@@ -171,10 +177,14 @@ class _DashboardState extends State<Dashboard>
     try {
       final next = await client.command({'op': 'status'}) as Json;
       if (!mounted) return;
+      final changed = state?['received'] != next['received'];
       setState(() {
         state = next;
         problem = null;
       });
+      if (changed && tab == 1 && next['receive_files'] == true) {
+        await loadInbox();
+      }
       if (!desktop && active) await mobileClipboard(next);
     } catch (e) {
       if (mounted) setState(() => problem = e.toString());
@@ -190,6 +200,7 @@ class _DashboardState extends State<Dashboard>
           'takeText',
         );
         if (shared != null && shared.isNotEmpty && mounted) {
+          pastedHtml = null;
           draft.text = shared;
           setState(() => tab = 1);
         }
@@ -201,27 +212,63 @@ class _DashboardState extends State<Dashboard>
       baseline = null;
       return;
     }
-    final clip = await client.command({'op': 'read'}) as Json?;
-    if (clip != null &&
-        active &&
-        clip['origin'] != current['id'] &&
-        clip['text'] is String) {
+    final revision = current['revision'] as String?;
+    if (revision != null &&
+        revision != applied &&
+        !revision.startsWith("${current['id']}/")) {
+      final clip = await client.command({'op': 'read'}) as Json?;
+      if (clip == null || !active || clip['origin'] == current['id']) return;
       final event = "${clip['origin']}/${clip['clock']}";
-      if (applied != event) {
-        baseline = clip['text'] as String;
-        await Clipboard.setData(ClipboardData(text: baseline!));
+      try {
+        if (clip['file'] != null) {
+          notice('文件已保存到本机收件箱');
+        } else if (clip['mime'] == 'image/png' && rich) {
+          final image =
+              await client.command({'op': 'read_image', 'revision': event})
+                  as String;
+          if (!active || paused) return;
+          baseline = null;
+          await NativeClient.sharing.invokeMethod<void>(
+            'writePng',
+            base64Decode(image),
+          );
+        } else if (clip['text'] is String && !paused) {
+          baseline = clip['text'] as String;
+          if (rich && clip['html'] != null) {
+            await NativeClient.sharing.invokeMethod<void>('writeHtml', {
+              'text': baseline,
+              'html': clip['html'],
+            });
+          } else {
+            await NativeClient.sharing.invokeMethod<void>(
+              'writeText',
+              baseline!,
+            );
+          }
+        }
         applied = event;
-        return;
+      } catch (e) {
+        // A missing platform format should not disconnect the device dashboard.
+        if (mounted) notice('无法写入剪贴板。$e');
+        applied = event;
       }
+      return;
     }
     if (Platform.isAndroid && client.options['foreground'] == true && active) {
-      final text =
-          await NativeClient.sharing.invokeMethod<String>('readSafeText') ?? '';
+      final item = await NativeClient.sharing.invokeMapMethod<String, String>(
+        'readSafeText',
+      );
+      final text = item?['text'] ?? '';
       final changed = baseline != null && baseline != text;
       baseline = text;
       if (changed && text.isNotEmpty && active) {
         try {
-          await client.command({'op': 'send', 'text': text});
+          final html = rich ? (item?['html']) : null;
+          await client.command({
+            'op': html == null ? 'send' : 'send_html',
+            'text': text,
+            'html': ?html,
+          });
         } on Exception catch (e) {
           notice(e.toString());
         }
@@ -251,6 +298,7 @@ class _DashboardState extends State<Dashboard>
   void go(int index) {
     setState(() => tab = index);
     if (index == 1 && state?['history'] == true) unawaited(loadHistory());
+    if (index == 1 && state?['receive_files'] == true) unawaited(loadInbox());
   }
 
   Future<void> loadHistory() async {
@@ -276,6 +324,7 @@ class _DashboardState extends State<Dashboard>
                 setState(() {
                   state = null;
                   history = [];
+                  inbox = [];
                   tab = 0;
                 });
                 await connect(options);

@@ -53,6 +53,10 @@ class NativeClient implements Client {
     if (await prefs.exists()) {
       options.addAll(jsonDecode(await prefs.readAsString()) as Json);
     }
+    await _launch();
+  }
+
+  Future<void> _launch() async {
     if (!desktop) {
       if (!_loaded) {
         await RustLib.init(
@@ -85,7 +89,8 @@ class NativeClient implements Client {
       if (options['mdns'] == false) '--no-mdns',
       if (options['history'] == true) '--history',
       if (options['text_only'] == true) '--text-only',
-      if (options['receive_files'] == true) '--receive-files',
+      if (options['receive_files'] == true && options['text_only'] != true)
+        '--receive-files',
       if (options['share_files'] == true && options['text_only'] != true)
         '--share-files',
       if (options['relay'] != null) ...['--relay', options['relay'] as String],
@@ -123,10 +128,27 @@ class NativeClient implements Client {
 
   @override
   Future<void> configure(Json options) async {
+    final previous = this.options;
+    final next = Json.of(options);
+    if (next['text_only'] == true) {
+      next['share_files'] = false;
+      next['receive_files'] = false;
+    }
     await command({'op': 'stop'});
-    this.options = options;
-    await prefs.writeAsString(jsonEncode(options), flush: true);
     await Future<void>.delayed(const Duration(milliseconds: 600));
-    await start();
+    this.options = next;
+    try {
+      await _launch();
+      final temp = File('${prefs.path}.tmp');
+      await temp.writeAsString(jsonEncode(next), flush: true);
+      await temp.rename(prefs.path);
+    } catch (error) {
+      // Keep the last working configuration available for the next launch.
+      try {
+        await command({'op': 'stop'});
+      } catch (_) {}
+      this.options = previous;
+      throw Exception('设置未保存，请重试以恢复原配置。$error');
+    }
   }
 }
