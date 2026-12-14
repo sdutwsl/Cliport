@@ -24,3 +24,4 @@
 **/ohos/.idea/
 *.hap
 *.app.zip
+**/.cxx/

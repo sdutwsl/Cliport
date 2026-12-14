@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "dev.sdutwsl.cliport",
+    "vendor": "sdutwsl",
+    "versionCode": 100,
+    "versionName": "0.1.0",
+    "icon": "$media:mark",
+    "label": "$string:app_name"
+  }
+}

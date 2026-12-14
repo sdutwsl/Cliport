@@ -1,0 +1,4 @@
+{
+  "name":"entry","version":"0.1.0","description":"Cliport on HarmonyOS",
+  "dependencies":{"libcliport.so":"file:./src/main/cpp/types/libcliport"}
+}
