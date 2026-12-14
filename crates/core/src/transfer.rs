@@ -3,7 +3,7 @@ use super::{
     session::{read, write},
 };
 use anyhow::{Context, Result, ensure};
-use cliport_protocol::{FileOffer, MAX_FILE, MAX_FRAME, Receipt, Update, update::Body};
+use cliport_protocol::{ClockHint, FileOffer, MAX_FILE, MAX_FRAME, Receipt, Update, update::Body};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use std::{
     path::{Path, PathBuf},
@@ -96,6 +96,16 @@ async fn stage(rx: &mut RecvStream, dir: &Path, info: &FileOffer) -> Result<temp
 impl Engine {
     /// Send directly to each connected, trusted peer. Received events are never forwarded.
     pub async fn publish(&self, content: Content, apply: bool) -> Result<usize> {
+        let mut epoch = self.0.pause_epoch.subscribe();
+        tokio::select! {
+            biased;
+            _ = epoch.changed() => anyhow::bail!("paused"),
+            _ = self.stopped() => anyhow::bail!("stopped"),
+            result = self.publish_inner(content, apply) => result,
+        }
+    }
+
+    async fn publish_inner(&self, content: Content, apply: bool) -> Result<usize> {
         ensure!(!self.paused(), "paused");
         let (body, path) = match &content {
             Content::Clip(clip) => {
@@ -141,7 +151,49 @@ impl Engine {
         Ok(delivered)
     }
 
+    // Clock hints are independent of large data streams. Do not echo a hint.
+    async fn send_hints(&self, conn: &Connection) -> Result<()> {
+        let mut hints = self.0.hints.subscribe();
+        hints.mark_changed();
+        while hints.changed().await.is_ok() {
+            let clock = *hints.borrow_and_update();
+            timeout(HEADER, async {
+                let mut tx = conn.open_uni().await?;
+                write(&mut tx, &ClockHint { clock }).await?;
+                tx.finish()?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+        }
+        Ok(())
+    }
+
+    async fn receive_hints(&self, conn: &Connection) -> Result<()> {
+        let id = conn.remote_id().to_string();
+        loop {
+            let mut rx = conn.accept_uni().await?;
+            let hint: ClockHint = timeout(HEADER, read(&mut rx, 16)).await??;
+            ensure!(super::plausible_clock(hint.clock), "invalid clock hint");
+            let mut s = self.state();
+            ensure!(
+                s.online
+                    .get(&id)
+                    .is_some_and(|c| c.stable_id() == conn.stable_id()),
+                "revoked"
+            );
+            s.clock = s.clock.max(hint.clock);
+        }
+    }
+
     pub(super) async fn receive(&self, conn: &Connection) {
+        tokio::select! {
+            _ = self.send_hints(conn) => {}
+            _ = self.receive_hints(conn) => {}
+            _ = self.receive_updates(conn) => {}
+        }
+    }
+
+    async fn receive_updates(&self, conn: &Connection) {
         let mut jobs = JoinSet::new();
         loop {
             tokio::select! {
@@ -150,10 +202,18 @@ impl Engine {
                     let Ok(permit) = self.0.transfers.clone().try_acquire_owned() else { continue };
                     let app = self.clone();
                     let conn = conn.clone();
+                    let mut epoch = self.0.pause_epoch.subscribe();
+                    if self.paused() { continue; }
                     jobs.spawn(async move {
                         let _permit = permit;
-                        if let Ok(Err(err)) = timeout(TRANSFER,app.handle(conn,tx,rx)).await {
-                            tracing::debug!(%err, "update declined");
+                        tokio::select! {
+                            biased;
+                            _ = epoch.changed() => {}
+                            result = timeout(TRANSFER,app.handle(conn,tx,rx)) => {
+                                if let Ok(Err(err)) = result {
+                                    tracing::debug!(%err, "update declined");
+                                }
+                            }
                         }
                     });
                 },
@@ -177,7 +237,7 @@ impl Engine {
                     .is_some_and(|c| c.stable_id() == conn.stable_id())
                 && (clock, id.as_str()) > (s.winner.0, s.winner.1.as_str())
                 && clock > 0
-                && clock < cliport_protocol::MAX_CLOCK - 1
+                && super::plausible_clock(clock)
         };
         ensure!(active(&self.state()), "stale or paused");
         let mut staged = None;

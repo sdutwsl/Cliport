@@ -28,8 +28,16 @@ async fn code(a: &Engine, b: &Engine) -> Result<String> {
 }
 
 async fn online(a: &Engine, b: &Engine) -> Result<()> {
-    wait(a, |s| s["trusted"][0]["online"] == true).await?;
-    wait(b, |s| s["trusted"][0]["online"] == true).await?;
+    for (local, remote) in [(a, b), (b, a)] {
+        wait(local, |s| {
+            s["trusted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == remote.id() && p["online"] == true)
+        })
+        .await?;
+    }
     Ok(())
 }
 
@@ -133,11 +141,14 @@ async fn pairing_sync_reconnect_and_revocation() -> Result<()> {
     assert_eq!(std::fs::read(saved["file"].as_str().unwrap())?, bytes);
 
     let id = b.id();
+    b.request(Pause { paused: true }).await?;
     b.close().await;
     drop(b);
     wait(&a, |s| s["trusted"][0]["online"] == false).await?;
     let b = Engine::start(config("b")).await?;
     assert_eq!(b.id(), id);
+    assert!(b.paused(), "pause must survive restarts");
+    b.request(Pause { paused: false }).await?;
     online(&a, &b).await?;
     assert!(b.request(Read).await?.is_null());
     b.request(Send {
@@ -158,5 +169,78 @@ async fn pairing_sync_reconnect_and_revocation() -> Result<()> {
     assert_eq!(a.request(Status).await?["trusted"], serde_json::json!([]));
     a.close().await;
     b.close().await;
+    Ok(())
+}
+
+async fn pair(a: &Engine, b: &Engine) -> Result<()> {
+    let pin = code(a, b).await?;
+    a.request(Approve {
+        id: b.id(),
+        code: pin.clone(),
+    })
+    .await?;
+    b.request(Approve {
+        id: a.id(),
+        code: pin,
+    })
+    .await?;
+    online(a, b).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn mesh_orders_independent_edits_without_leaking_to_unpaired_peers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let start = |name: &str| {
+        Engine::start(Config {
+            name: name.into(),
+            dir: tmp.path().join(name),
+            mdns: false,
+            ..Config::default()
+        })
+    };
+    let a = start("a").await?;
+    let b = start("b").await?;
+    let c = start("c").await?;
+    pair(&a, &b).await?;
+    pair(&c, &b).await?;
+    for n in 0..8 {
+        let ack = c
+            .request(Send {
+                text: format!("only between C and B {n}"),
+            })
+            .await?;
+        assert_eq!(ack["delivered"], 1);
+    }
+    // C and A have not authorized one another. Only ordering hints may cross B.
+    sleep(Duration::from_millis(250)).await;
+    assert!(a.request(Read).await?.is_null());
+    assert_eq!(b.request(Status).await?["sent"], 0);
+    let ack = a
+        .request(Send {
+            text: "from A".into(),
+        })
+        .await?;
+    assert_eq!(ack["delivered"], 1);
+    assert_eq!(b.request(Read).await?["text"], "from A");
+    assert_eq!(c.request(Read).await?["text"], "only between C and B 7");
+
+    pair(&a, &c).await?;
+    for n in 0..5 {
+        let (first, second) = tokio::join!(
+            a.request(Send {
+                text: format!("concurrent A {n}")
+            }),
+            c.request(Send {
+                text: format!("concurrent C {n}")
+            }),
+        );
+        first?;
+        second?;
+        let winner = a.request(Read).await?;
+        assert_eq!(winner, b.request(Read).await?);
+        assert_eq!(winner, c.request(Read).await?);
+        assert!(winner["text"].as_str().unwrap().ends_with(&n.to_string()));
+    }
+    tokio::join!(a.close(), b.close(), c.close());
     Ok(())
 }

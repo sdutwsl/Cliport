@@ -100,6 +100,8 @@ struct Inner {
     state: Mutex<State>,
     changed: watch::Sender<Option<Arc<Change>>>,
     shutdown: watch::Sender<bool>,
+    pause_epoch: watch::Sender<()>,
+    hints: watch::Sender<u64>,
     incoming: Arc<Semaphore>,
     transfers: Arc<Semaphore>,
 }
@@ -147,6 +149,12 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
+// No real profile could have generated more than one event per microsecond
+// since the epoch. Keep a remote counter far away from SQLite's signed limit.
+fn plausible_clock(clock: u64) -> bool {
+    clock < MAX_CLOCK && clock <= now().max(1_577_836_800_000).saturating_mul(1000)
+}
+
 fn valid_label(label: &str) -> bool {
     !label.trim().is_empty() && label.len() <= 96 && !label.chars().any(char::is_control)
 }
@@ -168,6 +176,8 @@ impl Engine {
         let store = Store::open(&config.dir)?;
         let (secret, clock) = store.identity()?;
         let trusted = store.peers()?;
+        let paused = store.paused()?;
+        ensure!(plausible_clock(clock), "invalid stored clock");
         let relay = config
             .relay
             .as_deref()
@@ -219,7 +229,7 @@ impl Engine {
                 dialing: Default::default(),
                 online: Default::default(),
                 latest: None,
-                paused: false,
+                paused,
                 mdns: false,
                 warning: None,
                 sent: 0,
@@ -227,6 +237,8 @@ impl Engine {
             }),
             changed: watch::channel(None).0,
             shutdown: watch::channel(false).0,
+            pause_epoch: watch::channel(()).0,
+            hints: watch::channel(clock).0,
             incoming: Arc::new(Semaphore::new(32)),
             transfers: Arc::new(Semaphore::new(6)),
         }));
@@ -300,6 +312,7 @@ impl Engine {
             "history":self.0.config.history, "receive_files":self.0.config.receive_files,
             "discovered":discovered, "trusted":trusted, "pending":pending, "sent":state.sent,
             "received":state.received, "warning":state.warning,
+            "revision":state.latest.as_ref().map(|e| format!("{}/{}",e.origin,e.clock)),
         })
     }
 
@@ -340,7 +353,14 @@ impl Engine {
                 }
             }
             Request::Pause { paused } => {
-                self.state().paused = paused;
+                let mut s = self.state();
+                if s.paused != paused {
+                    s.store.set_paused(paused)?;
+                    s.paused = paused;
+                    // Abort work begun before a pause, even if the user resumes quickly.
+                    self.0.pause_epoch.send_replace(());
+                    self.0.changed.send_replace(None);
+                }
             }
             Request::Send { text } => {
                 let delivered = self.publish(Content::Clip(Clip::text(text)), true).await?;
@@ -391,6 +411,8 @@ impl Engine {
         let clock = change.clock.max(s.clock);
         s.store.record(clock, now(), &change.origin, text)?;
         s.clock = clock;
+        // Tell neighbors how to order their next event without forwarding the content.
+        self.0.hints.send_replace(clock);
         s.winner = (change.clock, change.origin.clone());
         let change = Arc::new(change);
         s.latest = Some(change.clone());

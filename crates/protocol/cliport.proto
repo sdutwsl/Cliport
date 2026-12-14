@@ -38,3 +38,6 @@ message Update {
 }
 
 message Receipt { bool applied = 1; }
+
+// A unidirectional stream contains just this bounded message, never a forwarded clip.
+message ClockHint { uint64 clock = 1; }

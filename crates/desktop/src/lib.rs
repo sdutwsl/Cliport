@@ -135,6 +135,7 @@ pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<(
             }
             if changed {
                 let Some(value) = changes.borrow_and_update().clone() else {
+                    paused = true;
                     continue;
                 };
                 if let Err(e) = board.apply(&value.content) {

@@ -1,6 +1,6 @@
-use super::{Engine, Peer, Pending, local_ip, valid_label};
+use super::{Engine, Peer, Pending, local_ip, plausible_clock, valid_label};
 use anyhow::{Context, Result, bail, ensure};
-use cliport_protocol::{ALPN, Decision, Hello, MAX_CLOCK};
+use cliport_protocol::{ALPN, Decision, Hello};
 use iroh::{
     EndpointAddr, EndpointId,
     endpoint::{Connection, IncomingAddr, RecvStream, SendStream},
@@ -183,7 +183,7 @@ impl Engine {
                 valid_label(&hello.name)
                     && valid_label(&hello.platform)
                     && (1..=65535).contains(&hello.port)
-                    && hello.clock < MAX_CLOCK - 1,
+                    && plausible_clock(hello.clock),
                 "invalid hello"
             );
             if outgoing.is_none() {
@@ -272,6 +272,7 @@ impl Engine {
         }
         s.store.trust(&peer)?;
         s.clock = s.clock.max(hello.clock);
+        self.0.hints.send_replace(s.clock);
         s.trusted.insert(id.clone(), peer);
         s.online.insert(id, conn.clone());
         s.warning = None;

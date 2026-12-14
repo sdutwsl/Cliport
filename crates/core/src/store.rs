@@ -64,6 +64,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS identity (
                 id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL, clock INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS preferences (
+                id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO preferences(id) VALUES (1);
             CREATE TABLE IF NOT EXISTS peers (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, address TEXT
             );
@@ -88,6 +92,20 @@ impl Store {
         self.db
             .execute("INSERT INTO identity VALUES (1, ?, 0)", [key.to_bytes()])?;
         Ok((key, 0))
+    }
+
+    pub fn paused(&self) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT paused FROM preferences WHERE id=1", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<()> {
+        self.db
+            .execute("UPDATE preferences SET paused=? WHERE id=1", [paused])?;
+        Ok(())
     }
 
     pub fn peers(&self) -> Result<BTreeMap<String, Peer>> {
