@@ -13,6 +13,7 @@ use tokio::{
 };
 
 const HANDSHAKE: Duration = Duration::from_secs(12);
+const FIRST_LAN_ATTEMPT: Duration = Duration::from_secs(3);
 const PAIRING: Duration = Duration::from_secs(120);
 
 pub(super) async fn write(tx: &mut SendStream, msg: &impl Message) -> Result<()> {
@@ -31,6 +32,21 @@ pub(super) async fn read<M: Message + Default>(rx: &mut RecvStream, limit: usize
     let mut buf = vec![0; len];
     rx.read_exact(&mut buf).await?;
     Ok(M::decode(buf.as_slice())?)
+}
+
+fn routes(state: &super::State, id: &str) -> Vec<SocketAddr> {
+    let mut candidates = state
+        .found
+        .get(id)
+        .map(|p| p.addresses.clone())
+        .unwrap_or_default();
+    if let Some(addr) = state.trusted.get(id).and_then(|p| p.address)
+        && local_ip(addr.ip())
+        && !candidates.contains(&addr)
+    {
+        candidates.push(addr);
+    }
+    candidates
 }
 
 impl Engine {
@@ -85,6 +101,51 @@ impl Engine {
         }
     }
 
+    fn target(
+        &self,
+        key: EndpointId,
+        candidates: &[SocketAddr],
+        prefer_routed: bool,
+    ) -> Result<EndpointAddr> {
+        let mut target = EndpointAddr::new(key);
+        // On hosts with virtual NICs, the same link-local IPv6 address may be
+        // announced on many scopes. Try private IPv4 and ULA first. An IPv6-only
+        // LAN with only link-local candidates still gets an immediate attempt.
+        let primary = |a: &SocketAddr| match a.ip() {
+            std::net::IpAddr::V4(v4) => v4.is_private(),
+            std::net::IpAddr::V6(v6) => v6.is_unique_local(),
+        };
+        let filter = prefer_routed && candidates.iter().any(primary);
+        for &addr in candidates {
+            ensure!(
+                addr.port() != 0 && (local_ip(addr.ip()) || self.0.relay.is_some()),
+                "expected a LAN address"
+            );
+            if !filter || primary(&addr) {
+                target = target.with_ip_addr(addr);
+            }
+        }
+        if let Some(relay) = &self.0.relay {
+            target = target.with_relay_url(relay.clone());
+        } else {
+            ensure!(
+                !candidates.is_empty(),
+                "address unknown, specify IP:port or enable a relay"
+            );
+        }
+        Ok(target)
+    }
+
+    async fn connect_to(&self, target: EndpointAddr, limit: Duration) -> Result<Connection> {
+        tracing::debug!(
+            ipv4 = target.ip_addrs().filter(|a| a.is_ipv4()).count(),
+            ipv6 = target.ip_addrs().filter(|a| a.is_ipv6()).count(),
+            relay = self.0.relay.is_some(),
+            "dialing peer"
+        );
+        Ok(timeout(limit, self.0.endpoint.connect(target, ALPN)).await??)
+    }
+
     pub(super) fn dial(&self, id: &str, address: Option<SocketAddr>, pair: bool) -> Result<()> {
         let key = id.parse::<EndpointId>()?;
         let mut s = self.state();
@@ -93,55 +154,55 @@ impl Engine {
             "already connected or pending"
         );
         ensure!(pair || s.trusted.contains_key(id), "untrusted");
+        let local_lookup = address.is_none() && self.0.relay.is_none() && self.0.config.mdns;
         let candidates = match address {
             Some(addr) => vec![addr],
-            None => {
-                let mut discovered = s
-                    .found
-                    .get(id)
-                    .map(|p| p.addresses.clone())
-                    .unwrap_or_default();
-                if let Some(addr) = s.trusted.get(id).and_then(|p| p.address)
-                    && local_ip(addr.ip())
-                    && !discovered.contains(&addr)
-                {
-                    discovered.push(addr);
-                }
-                discovered
-            }
+            None => routes(&s, id),
         };
-        let address = candidates.first().copied();
-        let mut target = EndpointAddr::new(key);
-        for addr in candidates {
-            ensure!(
-                addr.port() != 0 && (local_ip(addr.ip()) || self.0.relay.is_some()),
-                "expected a LAN address"
-            );
-            target = target.with_ip_addr(addr);
-        }
-        if let Some(relay) = &self.0.relay {
-            target = target.with_relay_url(relay.clone());
-        } else {
-            ensure!(
-                address.is_some(),
-                "address unknown, specify IP:port or enable a relay"
-            );
-        }
+        let mut address = candidates.first().copied();
+        let target = self.target(key, &candidates, local_lookup)?;
         ensure!(
             s.dialing.len() < 32 && s.dialing.insert(id.into()),
             "already connecting or busy"
         );
+        if pair {
+            s.warning = None;
+        }
         let app = self.clone();
         let id = id.to_owned();
         tokio::spawn(async move {
-            let result = timeout(HANDSHAKE, app.0.endpoint.connect(target, ALPN)).await;
+            let limit = if local_lookup {
+                FIRST_LAN_ATTEMPT
+            } else {
+                HANDSHAKE
+            };
+            let mut result = app.connect_to(target, limit).await;
+            if result.is_err() && local_lookup {
+                // DNS-SD records can arrive in separate datagrams or change ports
+                // mid-dial. Re-read the candidates once, within the original budget.
+                let latest = {
+                    let s = app.state();
+                    (!s.online.contains_key(&id)
+                        && !s.pending.contains_key(&id)
+                        && (pair || s.trusted.contains_key(&id)))
+                    .then(|| routes(&s, &id))
+                };
+                if let Some(latest) = latest
+                    && let Ok(next) = app.target(key, &latest, false)
+                {
+                    address = latest.first().copied();
+                    result = app.connect_to(next, HANDSHAKE - limit).await;
+                }
+            }
             app.state().dialing.remove(&id);
             match result {
-                Ok(Ok(conn)) => app.session(conn, address, Some(pair)).await,
-                _ if pair => {
-                    app.warn("connection failed, verify the address and public key".into())
+                Ok(conn) => app.session(conn, address, Some(pair)).await,
+                Err(err) => {
+                    tracing::debug!(%err, "connection failed");
+                    if pair {
+                        app.warn("connection failed, verify the address and public key".into())
+                    }
                 }
-                _ => {}
             }
         });
         Ok(())
@@ -315,6 +376,36 @@ impl Engine {
         s.trusted.insert(id.clone(), peer);
         s.online.insert(id, conn.clone());
         s.warning = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lan_attempts_prefer_private_addresses_and_keep_link_local_fallback() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = Engine::start(crate::Config {
+            dir: tmp.path().join("profile"),
+            mdns: false,
+            ..crate::Config::default()
+        })
+        .await?;
+        let id = iroh::SecretKey::generate().public();
+        let addresses = [
+            "10.1.2.3:1234".parse()?,
+            "[fd00::3]:1234".parse()?,
+            "[fe80::2%1]:1234".parse()?,
+            "[fe80::2%2]:1234".parse()?,
+        ];
+        let preferred = app.target(id, &addresses, true)?;
+        assert_eq!(preferred.ip_addrs().count(), 2);
+        assert!(preferred.ip_addrs().all(|a| addresses[..2].contains(a)));
+        assert_eq!(app.target(id, &addresses, false)?.ip_addrs().count(), 4);
+        assert_eq!(app.target(id, &addresses[2..], true)?.ip_addrs().count(), 2);
+        app.close().await;
         Ok(())
     }
 }

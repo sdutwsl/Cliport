@@ -79,7 +79,7 @@ def run(stack, root, args):
     for peer in [a, b]:
         wait(lambda: peer("status")["relay_connected"], seconds=22)
         assert not peer("status")["mdns"]
-    a.pair(b, via_relay=True)
+    a.pair(b, by_key=True)
     assert a("send", text="via relay")["delivered"] == 1
     assert b("read")["text"] == "via relay"
     assert b("send", text="return trip")["delivered"] == 1

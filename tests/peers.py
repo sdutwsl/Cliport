@@ -15,16 +15,16 @@ def environment():
 
 
 class Peer:
-    def __init__(self, stack, root, binary, name, *options):
+    def __init__(self, stack, root, binary, name, *options, discover=False, native=False):
         self.directory = root / name
         self.cmd = (binary, "--data-dir", str(self.directory))
         self.env = environment()
-        self.daemon = sp.Popen([*self.cmd, "daemon", "--headless", "--no-mdns",
-                                "--name", name, *options], env=self.env)
+        flags = ([] if native else ["--headless"]) + ([] if discover else ["--no-mdns"])
+        self.daemon = sp.Popen([*self.cmd, "daemon", *flags, "--name", name, *options], env=self.env)
         stack.callback(terminate, self.daemon)
         wait(lambda: (self.directory / "control").exists())
         state = self("status")
-        assert not state["mdns"] and not state["history"] and state["headless"]
+        assert state["mdns"] == discover and not state["history"] and state["headless"] != native
         self.id, self.port = state["id"], state["port"]
 
     def __call__(self, *args, text=None):
@@ -33,10 +33,15 @@ class Peer:
         return json.loads(sp.check_output([*self.cmd, *args], timeout=20, input=text,
                                           env=self.env, encoding="utf-8"))
 
-    def pair(self, other, *, via_relay=False):
-        address = [] if via_relay else ["--address", f"127.0.0.1:{other.port}"]
+    def pair(self, other, *, by_key=False):
+        address = [] if by_key else ["--address", f"127.0.0.1:{other.port}"]
         self("pair", other.id, *address)
-        pin = wait(lambda: self("status")["pending"])[0]["code"]
+        def pending():
+            state = self("status")
+            if state["warning"]:
+                raise RuntimeError(state["warning"])
+            return state["pending"]
+        pin = wait(pending)[0]["code"]
         assert pin == wait(lambda: other("status")["pending"])[0]["code"]
         self("approve", other.id, pin)
         other("approve", self.id, pin)
