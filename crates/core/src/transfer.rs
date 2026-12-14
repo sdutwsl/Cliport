@@ -5,14 +5,10 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use cliport_protocol::{ClockHint, FileOffer, MAX_FILE, MAX_FRAME, Receipt, Update, update::Body};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     task::JoinSet,
     time::timeout,
 };
@@ -21,7 +17,29 @@ const TRANSFER: Duration = Duration::from_secs(300);
 const HEADER: Duration = Duration::from_secs(15);
 const CHUNK: usize = 64 * 1024;
 
-async fn offer(path: &Path) -> Result<FileOffer> {
+// Keep the original open handle. A later rename must not redirect an approved
+// transfer to another file. Recheck each chunk before putting it on the wire.
+struct Source {
+    file: tokio::sync::Mutex<File>,
+    chunks: Vec<blake3::Hash>,
+}
+
+impl Source {
+    async fn read(&self, index: usize, bytes: &mut [u8]) -> Result<()> {
+        let mut file = self.file.lock().await;
+        file.seek(std::io::SeekFrom::Start((index * CHUNK) as u64))
+            .await?;
+        file.read_exact(bytes).await?;
+        drop(file);
+        ensure!(
+            self.chunks.get(index) == Some(&blake3::hash(bytes)),
+            "file changed during transfer"
+        );
+        Ok(())
+    }
+}
+
+async fn offer(path: &Path) -> Result<(FileOffer, Arc<Source>)> {
     let meta = tokio::fs::symlink_metadata(path).await?;
     ensure!(
         meta.is_file() && meta.len() <= MAX_FILE,
@@ -31,39 +49,56 @@ async fn offer(path: &Path) -> Result<FileOffer> {
         .file_name()
         .and_then(|n| n.to_str())
         .context("non UTF-8 filename")?;
-    let mut file = File::open(path).await?.take(MAX_FILE + 1);
+    let mut file = File::open(path).await?;
+    let opened = file.metadata().await?;
+    ensure!(
+        opened.is_file() && opened.len() == meta.len(),
+        "file changed"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            opened.ino() == meta.ino() && opened.dev() == meta.dev(),
+            "file replaced"
+        );
+    }
     let mut hash = blake3::Hasher::new();
     let mut buf = vec![0; CHUNK];
-    let mut size = 0;
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
+    let size = opened.len();
+    let mut chunks = Vec::with_capacity(size.div_ceil(CHUNK as u64) as usize);
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(CHUNK as u64) as usize;
+        file.read_exact(&mut buf[..n]).await?;
         hash.update(&buf[..n]);
-        size += n as u64;
+        chunks.push(blake3::hash(&buf[..n]));
+        left -= n as u64;
     }
-    ensure!(size == meta.len(), "file changed");
+    ensure!(file.metadata().await?.len() == size, "file changed");
     let offer = FileOffer {
         name: name.into(),
         size,
         hash: hash.finalize().as_bytes().to_vec(),
     };
     offer.validate()?;
-    Ok(offer)
+    Ok((
+        offer,
+        Arc::new(Source {
+            file: tokio::sync::Mutex::new(file),
+            chunks,
+        }),
+    ))
 }
 
-async fn send(conn: Connection, update: Arc<Update>, path: Option<PathBuf>) -> Result<bool> {
+async fn send(conn: Connection, update: Arc<Update>, source: Option<Arc<Source>>) -> Result<bool> {
     let (mut tx, mut rx) = conn.open_bi().await?;
     write(&mut tx, &*update).await?;
-    if let (Some(Body::File(info)), Some(path)) = (&update.body, path) {
-        let mut input = File::open(path).await?.take(info.size);
+    if let (Some(Body::File(info)), Some(source)) = (&update.body, source) {
         let mut buf = vec![0; CHUNK];
-        loop {
-            let n = input.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
+        for i in 0..source.chunks.len() {
+            let n = (info.size - (i * CHUNK) as u64).min(CHUNK as u64) as usize;
+            source.read(i, &mut buf[..n]).await?;
             tx.write_all(&buf[..n]).await?;
         }
     }
@@ -107,13 +142,16 @@ impl Engine {
 
     async fn publish_inner(&self, content: Content, apply: bool) -> Result<usize> {
         ensure!(!self.paused(), "paused");
-        let (body, path) = match &content {
+        let (body, source) = match &content {
             Content::Clip(clip) => {
                 clip.validate()?;
                 ensure!(!clip.sensitive(), "sensitive content filtered");
                 (Body::Clip(clip.clone()), None)
             }
-            Content::File(path) => (Body::File(offer(path).await?), Some(path.clone())),
+            Content::File(path) => {
+                let (file, source) = offer(path).await?;
+                (Body::File(file), Some(source))
+            }
         };
         let (peers, clock) = {
             let mut s = self.state();
@@ -138,8 +176,8 @@ impl Engine {
         });
         let mut jobs = JoinSet::new();
         for peer in peers {
-            let limit = if path.is_some() { TRANSFER } else { HEADER };
-            jobs.spawn(timeout(limit, send(peer, update.clone(), path.clone())));
+            let limit = if source.is_some() { TRANSFER } else { HEADER };
+            jobs.spawn(timeout(limit, send(peer, update.clone(), source.clone())));
         }
         let mut delivered = 0;
         while let Some(result) = jobs.join_next().await {
@@ -279,6 +317,38 @@ impl Engine {
         }
         write(&mut tx, &Receipt { applied: true }).await?;
         tx.finish()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn changing_or_replacing_an_offered_file_does_not_send_other_bytes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("example.txt");
+        std::fs::write(&path, b"original")?;
+        let (_, source) = offer(&path).await?;
+        let mut bytes = [0; 8];
+        source.read(0, &mut bytes).await?;
+        assert_eq!(&bytes, b"original");
+        #[cfg(unix)]
+        {
+            let other = tmp.path().join("saved.txt");
+            std::fs::rename(&path, &other)?;
+            std::os::unix::fs::symlink(&other, &path)?;
+            assert!(offer(&path).await.is_err());
+            std::fs::remove_file(&path)?;
+            std::fs::write(&path, b"replaced")?;
+            source.read(0, &mut bytes).await?;
+            assert_eq!(&bytes, b"original");
+            std::fs::write(&other, b"modified")?;
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&path, b"modified")?;
+        assert!(source.read(0, &mut bytes).await.is_err());
         Ok(())
     }
 }
