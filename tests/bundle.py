@@ -18,6 +18,12 @@ def run(bundle, root, stack, screenshot):
                XDG_RUNTIME_DIR=str(root), XDG_CACHE_HOME=str(root / 'cache'), GDK_BACKEND="x11",
                DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/absent",
                LIBGL_ALWAYS_SOFTWARE="1", NO_AT_BRIDGE='1')
+    if mesa := os.environ.get('CLIPORT_TEST_MESA'):
+        # A GitHub runner doesn't have the host's /run/opengl-driver link.
+        manifest = Path(mesa) / 'share/glvnd/egl_vendor.d/50_mesa.json'
+        assert manifest.is_file()
+        env.update(__EGL_VENDOR_LIBRARY_FILENAMES=str(manifest),
+                   LIBGL_DRIVERS_PATH=str(Path(mesa) / 'lib/dri'))
     if screenshot:
         support = root / 'data/dev.sdutwsl.cliport'
         support.mkdir(parents=True)
@@ -42,7 +48,7 @@ def run(bundle, root, stack, screenshot):
         return json.loads(result.stdout)
 
     def started():
-        assert window.poll() is None, 'GUI exited before launching its daemon'
+        assert window.poll() is None, f'GUI exited before launching its daemon ({window.returncode})'
         return cli("status", check=False)
 
     try:

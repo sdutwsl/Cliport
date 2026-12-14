@@ -34,6 +34,8 @@
           tools = with pkgs; [ cargo rustc rustfmt clippy protobuf pkg-config cmake actionlint cargo-expand sqlite python3 ];
         in {
           default = pkgs.mkShell {
+            # A private software renderer for bundle.py on non-NixOS runners.
+            CLIPORT_TEST_MESA = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.mesa}";
             packages = tools ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
               xorg-server xclip wl-clipboard sway-unwrapped gjs
             ]);
