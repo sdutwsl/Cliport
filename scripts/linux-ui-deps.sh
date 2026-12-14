@@ -17,6 +17,14 @@ done
 # Some .pc files use absolute includedir/libdir or compiler flags and bypass prefix.
 find "$root/usr" -name '*.pc' -exec sed -i "s|/usr|$root/usr|g" {} +
 lib="$root/usr/lib/x86_64-linux-gnu"
+# The hosted image already has the versioned GTK runtime. apt only downloaded
+# the development symlinks, which would dangle inside this private extraction.
+for link in "$lib"/*.so; do
+  if [[ -L "$link" && ! -e "$link" ]]; then
+    runtime="/usr/lib/x86_64-linux-gnu/$(basename "$(readlink "$link")")"
+    if [[ -e "$runtime" ]]; then ln -sfn "$runtime" "$link"; fi
+  fi
+done
 export PKG_CONFIG_PATH="$lib/pkgconfig:$root/usr/share/pkgconfig"
 flags=$(pkg-config --cflags-only-I gtk+-3.0 ayatana-appindicator3-0.1)
 for flag in $flags; do
@@ -25,7 +33,11 @@ for flag in $flags; do
     exit 1
   fi
 done
+# Check that every development library resolves before starting the Flutter build.
+read -ra libs <<< "$(pkg-config --libs gtk+-3.0 ayatana-appindicator3-0.1)"
+printf 'int main() {return 0;}\n' | clang++ -x c++ - -Wl,-rpath-link,"$lib" "${libs[@]}" -o "$root/probe"
 {
+  echo "LDFLAGS=-L$lib -Wl,-rpath-link,$lib"
   echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH"
   echo "LIBRARY_PATH=$lib"
   echo "LD_LIBRARY_PATH=$lib"
