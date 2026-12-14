@@ -15,7 +15,7 @@ for file in "$root"/debs/*.deb; do
   test -f "$file" && dpkg-deb -x "$file" "$root"
 done
 # Some .pc files use absolute includedir/libdir or compiler flags and bypass prefix.
-find "$root/usr" -name '*.pc' -exec sed -i "s|/usr|$root/usr|g" {} +
+find "$root/usr" -type f -name '*.pc' -exec sed -i "s|/usr|$root/usr|g" {} +
 lib="$root/usr/lib/x86_64-linux-gnu"
 # The hosted image already has the versioned GTK runtime. apt only downloaded
 # the development symlinks, which would dangle inside this private extraction.
