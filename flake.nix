@@ -1,0 +1,44 @@
+{
+  description = "Cliport peer-to-peer clipboard sync";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
+  outputs = { self, nixpkgs }:
+    let
+      each = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin" ];
+    in {
+      packages = each (system:
+        let pkgs = import nixpkgs { inherit system; }; in {
+          default = pkgs.rustPlatform.buildRustPackage {
+            pname = "cliport";
+            version = "0.1.0";
+            src = pkgs.lib.cleanSourceWith {
+              src = ./.;
+              filter = path: type:
+                let rel = pkgs.lib.removePrefix ((toString ./.) + "/") (toString path); in
+                builtins.elem rel [ "Cargo.lock" "Cargo.toml" "apps" ]
+                  || pkgs.lib.hasPrefix "crates" rel || pkgs.lib.hasPrefix "apps/cli" rel;
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.protobuf ];
+            cargoBuildFlags = [ "-p" "cliport" ];
+            cargoTestFlags = [ "-p" "cliport-protocol" "-p" "cliport-desktop" ];
+            meta.mainProgram = "cliport";
+          };
+        });
+      devShells = each (system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          tools = with pkgs; [ cargo rustc rustfmt clippy protobuf pkg-config cmake actionlint cargo-expand ];
+        in {
+          default = pkgs.mkShell {
+            packages = tools ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
+              xorg-server xclip wl-clipboard sway
+            ]);
+          };
+          ui = pkgs.mkShell {
+            packages = tools ++ [ pkgs.flutter ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
+              ninja clang gtk3 libayatana-appindicator
+            ]);
+          };
+        });
+    };
+}

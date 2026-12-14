@@ -1,0 +1,123 @@
+"""Exercise real native clipboards on isolated X11 and/or Wayland displays."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import time
+
+
+def wait(predicate, seconds=14):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if value := predicate():
+            return value
+        time.sleep(0.12)
+    raise TimeoutError(str(predicate))
+
+
+def terminate(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=3)
+        except sp.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+class Instance:
+    def __init__(self, root, name, stack, wayland):
+        self.wayland = wayland
+        self.stack = stack
+        self.dir = root / name
+        runtime = root / (name + "-runtime")
+        runtime.mkdir(mode=0o700)
+        self.env = {k: v for k, v in os.environ.items() if k not in
+                    ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY", "CLIPORT_RELAY")}
+        self.env.update(XDG_RUNTIME_DIR=str(runtime))
+        if wayland:
+            config = runtime / "sway.conf"
+            config.write_text("xwayland disable\noutput * resolution 800x600\n")
+            self.env.update(WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
+            self.spawn(["sway", "-c", str(config)])
+            socket = wait(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None))
+            self.env["WAYLAND_DISPLAY"] = socket.name
+        else:
+            child = self.spawn(["Xvfb", "-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"], stdout=sp.PIPE)
+            number = child.stdout.readline().decode().strip()
+            assert number.isdigit()
+            self.env["DISPLAY"] = ":" + number
+        self.copy("private at startup")
+        self.cmd = [options.bin, "--data-dir", str(self.dir)]
+        self.daemon = self.spawn([*self.cmd, "daemon", "--name", name, "--receive-files", "--share-files",
+                                  *([] if options.mdns else ["--no-mdns"])])
+        wait(lambda: (self.dir / "control").exists())
+        self.id = self.call("status")["id"]
+
+    def spawn(self, argv, **kwargs):
+        proc = sp.Popen(argv, env=self.env, **kwargs)
+        self.stack.callback(terminate, proc)
+        return proc
+
+    def call(self, *args):
+        assert self.daemon.poll() is None
+        return json.loads(sp.check_output([*self.cmd, *args], env=self.env, timeout=15))
+
+    def copy(self, text, mime="text/plain"):
+        cmd = ["wl-copy", "--foreground", "--type", mime] if self.wayland else [
+            "xclip", "-selection", "clipboard", "-quiet", "-in", "-target", "UTF8_STRING" if mime == "text/plain" else mime]
+        proc = self.spawn(cmd, stdin=sp.PIPE, stderr=sp.DEVNULL)
+        proc.stdin.write(text.encode() if isinstance(text, str) else text)
+        proc.stdin.close()
+        time.sleep(0.15)
+
+    def paste(self, mime="text/plain"):
+        cmd = ["wl-paste", "-n", "--type", mime] if self.wayland else [
+            "xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING" if mime == "text/plain" else mime]
+        return sp.run(cmd, env=self.env, capture_output=True, timeout=3).stdout
+
+
+def run(root, stack):
+    a = Instance(root, "test-a", stack, False)
+    b = Instance(root, "test-b", stack, options.wayland)
+    if options.mdns:
+        wait(lambda: any(d["id"] == b.id for d in a.call("status")["discovered"]))
+        a.call("pair", b.id)
+    else:
+        a.call("pair", b.id, "--address", "127.0.0.1:" + str(b.call("status")["port"]))
+    left = wait(lambda: a.call("status")["pending"])[0]
+    right = wait(lambda: b.call("status")["pending"])[0]
+    assert left["code"] == right["code"]
+    a.call("approve", b.id, left["code"])
+    b.call("approve", a.id, right["code"])
+    wait(lambda: any(p["online"] for p in a.call("status")["trusted"]))
+    assert a.call("read") is None and b.call("read") is None
+    a.copy("Cliport 你好")
+    wait(lambda: b.paste() == "Cliport 你好".encode())
+    b.copy("two-way")
+    wait(lambda: a.paste() == b"two-way")
+    time.sleep(1.2)
+    assert a.call("status")["sent"] == b.call("status")["sent"] == 1
+    a.copy("123456")
+    time.sleep(1)
+    assert b.paste() == b"two-way"
+    a.copy("<b>hello</b>", "text/html")
+    wait(lambda: b"hello" in b.paste("text/html"))
+    a.call("revoke", b.id)
+    a.call("stop")
+    b.call("stop")
+    assert a.daemon.wait(timeout=8) == b.daemon.wait(timeout=8) == 0
+    print("Native clipboard, filtering and loop prevention passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin", default="target/debug/cliport")
+    parser.add_argument("--mdns", action="store_true")
+    parser.add_argument("--wayland", action="store_true")
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as scope:
+        run(Path(directory), scope)

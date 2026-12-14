@@ -1,0 +1,40 @@
+syntax = "proto3";
+package cliport.v1;
+
+// The peer identity ALWAYS comes from the authenticated QUIC connection.
+message Hello {
+  string name = 1;
+  string platform = 2;
+  uint32 port = 3;
+  bool pair = 4;
+  uint64 clock = 5;
+}
+
+message Decision { bool accepted = 1; }
+
+message Item {
+  string mime = 1;
+  bytes hash = 2;
+  bytes data = 3;
+}
+
+message Clip { repeated Item items = 1; }
+
+// File bytes follow this header on their own QUIC stream, never in a Clip.
+message FileOffer {
+  string name = 1;
+  uint64 size = 2;
+  bytes hash = 3;
+}
+
+message Update {
+  bytes origin = 1;
+  uint64 clock = 2;
+  uint64 timestamp_ms = 3;
+  oneof body {
+    Clip clip = 4;
+    FileOffer file = 5;
+  }
+}
+
+message Receipt { bool applied = 1; }

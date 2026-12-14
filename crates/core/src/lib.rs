@@ -1,0 +1,398 @@
+//! Shared runtime. UI, desktop and mobile adapters submit the same commands.
+//! No adapter is allowed to grant trust on the basis of discovery data.
+mod discovery;
+pub mod ipc;
+mod session;
+mod store;
+mod transfer;
+
+use anyhow::{Context, Result, ensure};
+use cliport_protocol::{ALPN, Clip, MAX_CLOCK};
+use iroh::{
+    Endpoint, EndpointId, RelayMap, RelayMode, RelayUrl,
+    endpoint::{Connection, presets},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use store::{Peer, Store};
+use tokio::sync::{Semaphore, oneshot, watch};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Config {
+    pub dir: PathBuf,
+    pub name: String,
+    pub platform: String,
+    pub port: u16,
+    pub mdns: bool,
+    pub relay: Option<String>,
+    pub history: bool,
+    pub receive_files: bool,
+    pub text_only: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::new(),
+            name: "Cliport".into(),
+            platform: std::env::consts::OS.into(),
+            port: 0,
+            mdns: true,
+            relay: None,
+            history: false,
+            receive_files: false,
+            text_only: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    Status,
+    Pair {
+        id: String,
+        address: Option<SocketAddr>,
+    },
+    Approve {
+        id: String,
+        code: String,
+    },
+    Reject {
+        id: String,
+    },
+    Revoke {
+        id: String,
+    },
+    Pause {
+        paused: bool,
+    },
+    Send {
+        text: String,
+    },
+    SendFile {
+        path: PathBuf,
+    },
+    Read,
+    History,
+    ClearHistory,
+    Stop,
+}
+
+#[derive(Clone)]
+pub struct Engine(Arc<Inner>);
+
+struct Inner {
+    config: Config,
+    endpoint: Endpoint,
+    port: u16,
+    relay: Option<RelayUrl>,
+    state: Mutex<State>,
+    changed: watch::Sender<Option<Arc<Change>>>,
+    shutdown: watch::Sender<bool>,
+    incoming: Arc<Semaphore>,
+    transfers: Arc<Semaphore>,
+}
+
+struct Pending {
+    peer: Peer,
+    code: String,
+    decision: Option<oneshot::Sender<bool>>,
+    session: usize,
+}
+
+struct State {
+    store: Store,
+    trusted: BTreeMap<String, Peer>,
+    found: BTreeMap<String, Peer>,
+    pending: BTreeMap<String, Pending>,
+    dialing: BTreeSet<String>,
+    online: BTreeMap<String, Connection>,
+    clock: u64,
+    winner: (u64, String),
+    latest: Option<Arc<Change>>,
+    paused: bool,
+    mdns: bool,
+    warning: Option<String>,
+    sent: u64,
+    received: u64,
+}
+
+#[derive(Clone)]
+pub enum Content {
+    Clip(Clip),
+    File(PathBuf),
+}
+
+pub struct Change {
+    pub origin: String,
+    pub clock: u64,
+    pub content: Content,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.trim().is_empty() && label.len() <= 96 && !label.chars().any(char::is_control)
+}
+
+fn local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_loopback() || v6.is_unicast_link_local(),
+    }
+}
+
+impl Engine {
+    pub async fn start(config: Config) -> Result<Self> {
+        ensure!(
+            valid_label(&config.name) && valid_label(&config.platform),
+            "invalid name or platform"
+        );
+        ensure!(!config.dir.as_os_str().is_empty(), "profile path required");
+        let store = Store::open(&config.dir)?;
+        let (secret, clock) = store.identity()?;
+        let trusted = store.peers()?;
+        let relay = config
+            .relay
+            .as_deref()
+            .map(str::parse::<RelayUrl>)
+            .transpose()?;
+        if let Some(url) = &relay {
+            ensure!(
+                url.scheme() == "https"
+                    || (url.scheme() == "http"
+                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))),
+                "use an HTTPS relay"
+            );
+        }
+        let mode = match &relay {
+            None => RelayMode::Disabled,
+            Some(url) => RelayMode::Custom(RelayMap::from_iter([url.clone()])),
+        };
+        // Minimal deliberately omits public DNS publishing and discovery.
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret)
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(mode)
+            .transport_config(
+                iroh::endpoint::QuicTransportConfig::builder()
+                    .keep_alive_interval(std::time::Duration::from_secs(5))
+                    .build(),
+            )
+            .bind_addr(SocketAddr::from(([0, 0, 0, 0], config.port)))?
+            .bind()
+            .await?;
+        let port = endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .context("no IPv4 socket")?
+            .port();
+        let app = Self(Arc::new(Inner {
+            config,
+            endpoint,
+            port,
+            relay,
+            state: Mutex::new(State {
+                store,
+                trusted,
+                clock,
+                winner: (clock, "~".into()),
+                found: Default::default(),
+                pending: Default::default(),
+                dialing: Default::default(),
+                online: Default::default(),
+                latest: None,
+                paused: false,
+                mdns: false,
+                warning: None,
+                sent: 0,
+                received: 0,
+            }),
+            changed: watch::channel(None).0,
+            shutdown: watch::channel(false).0,
+            incoming: Arc::new(Semaphore::new(32)),
+            transfers: Arc::new(Semaphore::new(6)),
+        }));
+        if app.0.config.mdns {
+            match app.discover() {
+                Ok(()) => app.state().mdns = true,
+                Err(err) => app.warn(format!("mDNS unavailable: {err}")),
+            }
+        }
+        tokio::spawn(app.clone().listen());
+        tokio::spawn(app.clone().reconnect());
+        Ok(app)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().expect("state poisoned")
+    }
+
+    pub fn id(&self) -> String {
+        self.0.endpoint.id().to_string()
+    }
+    pub fn port(&self) -> u16 {
+        self.0.port
+    }
+    pub fn subscribe(&self) -> watch::Receiver<Option<Arc<Change>>> {
+        self.0.changed.subscribe()
+    }
+    pub fn paused(&self) -> bool {
+        self.state().paused
+    }
+    pub fn warn(&self, message: String) {
+        tracing::warn!("{message}");
+        self.state().warning = Some(message);
+    }
+
+    pub async fn stopped(&self) {
+        let _ = self.0.shutdown.subscribe().wait_for(|v| *v).await;
+    }
+
+    pub async fn close(&self) {
+        self.0.shutdown.send_replace(true);
+        self.0.endpoint.close().await;
+    }
+
+    fn status(&self) -> Value {
+        let state = self.state();
+        let pending: Vec<_> = state
+            .pending
+            .values()
+            .map(|p| {
+                json!({
+                    "id":p.peer.id, "name":p.peer.name, "platform":p.peer.platform,
+                    "code":p.code, "approved":p.decision.is_none(),
+                })
+            })
+            .collect();
+        let trusted: Vec<_> = state.trusted.values().map(|p| json!({
+            "id":p.id, "name":p.name, "platform":p.platform, "address":p.address, "online":state.online.contains_key(&p.id),
+        })).collect();
+        let discovered: Vec<_> = state
+            .found
+            .values()
+            .filter(|p| !state.trusted.contains_key(&p.id))
+            .collect();
+        json!({
+            "id": self.id(), "name":self.0.config.name, "platform": self.0.config.platform,
+            "port": self.port(), "addresses": self.0.endpoint.addr().ip_addrs().collect::<Vec<_>>(),
+            "mdns":state.mdns, "relay":self.0.config.relay, "paused":state.paused,
+            "history":self.0.config.history, "receive_files":self.0.config.receive_files,
+            "discovered":discovered, "trusted":trusted, "pending":pending, "sent":state.sent,
+            "received":state.received, "warning":state.warning,
+        })
+    }
+
+    /// Commands originate exclusively from the local control channel or in-process FFI.
+    pub async fn request(&self, command: Request) -> Result<Value> {
+        match command {
+            Request::Status => return Ok(self.status()),
+            Request::Pair { id, address } => {
+                let id = id.parse::<EndpointId>()?.to_string();
+                ensure!(id != self.id(), "cannot pair with self");
+                self.dial(&id, address, true)?;
+            }
+            Request::Approve { id, code } => {
+                let mut s = self.state();
+                let p = s.pending.get_mut(&id).context("no pending request")?;
+                ensure!(p.code == code, "pairing code mismatch");
+                p.decision
+                    .take()
+                    .context("already confirmed")?
+                    .send(true)
+                    .map_err(|_| anyhow::anyhow!("request expired"))?;
+            }
+            Request::Reject { id } => {
+                let mut s = self.state();
+                let p = s.pending.remove(&id).context("no pending request")?;
+                if let Some(tx) = p.decision {
+                    let _ = tx.send(false);
+                }
+            }
+            Request::Revoke { id } => {
+                let mut s = self.state();
+                ensure!(s.trusted.contains_key(&id), "unknown device");
+                s.store.forget(&id)?;
+                s.trusted.remove(&id);
+                s.pending.remove(&id);
+                if let Some(conn) = s.online.remove(&id) {
+                    conn.close(1u32.into(), b"revoked");
+                }
+            }
+            Request::Pause { paused } => {
+                self.state().paused = paused;
+            }
+            Request::Send { text } => {
+                let delivered = self.publish(Content::Clip(Clip::text(text)), true).await?;
+                return Ok(json!({"delivered": delivered}));
+            }
+            Request::SendFile { path } => {
+                let delivered = self.publish(Content::File(path), false).await?;
+                return Ok(json!({"delivered": delivered}));
+            }
+            Request::Read => {
+                let s = self.state();
+                return Ok(match s.latest.as_deref() {
+                    Some(Change {
+                        origin,
+                        clock,
+                        content: Content::Clip(clip),
+                    }) => {
+                        json!({"origin":origin, "clock":clock, "text":clip.plain(), "mime":clip.items[0].mime})
+                    }
+                    Some(Change {
+                        origin,
+                        clock,
+                        content: Content::File(path),
+                    }) => json!({"origin":origin, "clock":clock, "file":path}),
+                    None => Value::Null,
+                });
+            }
+            Request::History => return Ok(serde_json::to_value(self.state().store.history()?)?),
+            Request::ClearHistory => self.state().store.clear()?,
+            Request::Stop => {
+                self.0.shutdown.send_replace(true);
+            }
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    fn commit(&self, s: &mut State, change: Change, apply: bool) -> Result<()> {
+        ensure!(
+            change.clock > 0 && change.clock < MAX_CLOCK,
+            "invalid logical clock"
+        );
+        let text = match &change.content {
+            Content::Clip(clip) if self.0.config.history => {
+                clip.plain().filter(|t| t.len() <= 16384)
+            }
+            _ => None,
+        };
+        let clock = change.clock.max(s.clock);
+        s.store.record(clock, now(), &change.origin, text)?;
+        s.clock = clock;
+        s.winner = (change.clock, change.origin.clone());
+        let change = Arc::new(change);
+        s.latest = Some(change.clone());
+        if apply {
+            self.0.changed.send_replace(Some(change));
+        }
+        Ok(())
+    }
+}

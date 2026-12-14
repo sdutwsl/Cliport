@@ -1,0 +1,22 @@
+[package]
+name = "cliport-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+cliport-protocol.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+iroh.workspace = true
+mdns-sd.workspace = true
+prost.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true

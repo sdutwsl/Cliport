@@ -1,0 +1,16 @@
+[package]
+name = "cliport-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+cliport-core.workspace = true
+cliport-protocol.workspace = true
+image.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+arboard = { version = "3.7", features = ["wayland-data-control"] }
