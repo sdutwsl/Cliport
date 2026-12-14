@@ -18,7 +18,8 @@
                   || pkgs.lib.hasPrefix "crates" rel || pkgs.lib.hasPrefix "apps/cli" rel;
             };
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = [ pkgs.protobuf ];
+            nativeBuildInputs = [ pkgs.protobuf pkgs.pkg-config ];
+            buildInputs = [ pkgs.sqlite ];
             cargoBuildFlags = [ "-p" "cliport" ];
             cargoTestFlags = [ "-p" "cliport-protocol" "-p" "cliport-desktop" ];
             meta.mainProgram = "cliport";
@@ -27,7 +28,7 @@
       devShells = each (system:
         let
           pkgs = import nixpkgs { inherit system; };
-          tools = with pkgs; [ cargo rustc rustfmt clippy protobuf pkg-config cmake actionlint cargo-expand ];
+          tools = with pkgs; [ cargo rustc rustfmt clippy protobuf pkg-config cmake actionlint cargo-expand sqlite python3 ];
         in {
           default = pkgs.mkShell {
             packages = tools ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [

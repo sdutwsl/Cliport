@@ -21,8 +21,11 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-audit,actionlint
-      - run: actionlint
+          tool: cargo-audit
+      - name: Lint workflows
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$RUNNER_TEMP/actionlint"
       - run: cargo audit
   codeql:
     permissions:
