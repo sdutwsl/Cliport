@@ -97,6 +97,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            apps/flutter/android/**/*.gradle.kts
+            apps/flutter/android/gradle/wrapper/gradle-wrapper.properties
+            apps/flutter/pubspec.lock
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
