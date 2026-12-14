@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/peers.py', 'tests/native.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/actions/native/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -84,6 +84,12 @@ jobs:
           DAEMON: ${{ steps.package.outputs.daemon }}
         shell: bash
         run: python3 tests/peers.py --bin "$DAEMON"
+      - if: runner.os != 'Linux' && runner.environment == 'github-hosted'
+        name: Verify native text sync on a disposable hosted desktop
+        env:
+          DAEMON: ${{ steps.package.outputs.daemon }}
+        shell: bash
+        run: python3 tests/hosted_desktop.py --bin "$DAEMON"
       - if: runner.os == 'Linux'
         name: Launch the bundled GUI and daemon on a private display
         run: python3 tests/bundle.py
@@ -95,6 +101,10 @@ jobs:
           retention-days: 14
 
   android:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -120,7 +130,18 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-ndk
+      - name: Trace java-kotlin compilation for CodeQL
+        if: github.workflow == 'Flutter clients'
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
       - run: scripts/build-android.sh
+      - name: Analyze java-kotlin sources
+        if: github.workflow == 'Flutter clients'
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          category: /language:java-kotlin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cliport-android-arm64-preview
@@ -129,6 +150,10 @@ jobs:
           retention-days: 14
 
   ios:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -142,7 +167,18 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      - name: Trace swift compilation for CodeQL
+        if: github.workflow == 'Flutter clients'
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          languages: swift
+          build-mode: manual
       - run: scripts/build-ios.sh
+      - name: Analyze swift sources
+        if: github.workflow == 'Flutter clients'
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          category: /language:swift
       - run: ditto -c -k --keepParent apps/flutter/build/ios/iphoneos/Runner.app cliport-ios-unsigned.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

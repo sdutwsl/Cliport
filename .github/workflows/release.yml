@@ -9,6 +9,10 @@ permissions:
 
 jobs:
   clients:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     uses: ./.github/workflows/clients.yml
   harmony:
     uses: ./.github/workflows/ohos.yml

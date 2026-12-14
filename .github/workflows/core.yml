@@ -23,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The packaged client already exercises Apple Silicon.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -45,9 +46,13 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - if: runner.os == 'Linux'
-        name: X11 native clipboard on isolated displays
+        name: Discover both peers and recover after both UDP ports change
         run: |
           cargo build --locked -p cliport
+          python3 tests/discovery.py
+      - if: runner.os == 'Linux'
+        name: X11 native clipboard on isolated displays
+        run: |
           mkdir -p "$RUNNER_TEMP/tools"
           (cd "$RUNNER_TEMP" && apt-get download xclip && dpkg-deb -x xclip*.deb tools)
           PATH="$RUNNER_TEMP/tools/usr/bin:$PATH" python3 tests/native.py
