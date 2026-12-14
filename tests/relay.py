@@ -67,17 +67,21 @@ def check_tls(stack, root, binary):
         assert process.poll() is None, "TLS configuration was rejected"
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-                ctx = ssl.create_default_context(cafile=str(cert))
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+                ctx.load_verify_locations(cafile=str(cert))
                 with ctx.wrap_socket(stream, server_hostname="relay.example.org") as tls:
+                    assert tls.version() == "TLSv1.3"
                     tls.sendall(b"GET / HTTP/1.1\r\nHost: relay.example.org\r\nConnection: close\r\n\r\n")
                     response = tls.recv(1024)
                     assert response.startswith(b"HTTP/")
                     while tls.recv(1024):
                         pass
-                    return tls.version()
+                    return True
         except ConnectionRefusedError:
             return False
-    print("Production template accepted with", wait(handshake))
+    wait(handshake)
+    print("Verified TLS 1.3 and the certificate for the production template")
 
 
 def run(stack, root, args):
