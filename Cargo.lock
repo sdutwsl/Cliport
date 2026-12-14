@@ -522,6 +522,7 @@ dependencies = [
  "anyhow",
  "cliport-core",
  "flutter_rust_bridge",
+ "jni 0.21.1",
  "serde_json",
  "tokio",
 ]

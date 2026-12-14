@@ -1,0 +1,4 @@
+// Keep all Rust FFI exports available to DynamicLibrary.process().
+OTHER_LDFLAGS = $(inherited) -force_load "$(SRCROOT)/../../../target/aarch64-apple-ios/release/libcliport_ffi.a" -framework Security -framework SystemConfiguration -framework Network -framework CoreFoundation -lc++ -lz -Wl,-export_dynamic
+DEAD_CODE_STRIPPING = NO
+STRIP_STYLE = non-global

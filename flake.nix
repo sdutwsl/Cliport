@@ -32,7 +32,7 @@
         in {
           default = pkgs.mkShell {
             packages = tools ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
-              xorg-server xclip wl-clipboard sway
+              xorg-server xclip wl-clipboard sway-unwrapped
             ]);
           };
           ui = pkgs.mkShell {

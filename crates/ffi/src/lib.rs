@@ -28,3 +28,30 @@ mod ohos {
         }
     }
 }
+
+#[cfg(target_os = "android")]
+mod keyboard {
+    use jni::{
+        JNIEnv,
+        objects::{JObject, JString},
+        sys::jstring,
+    };
+
+    /// The optional IME lives in the UI process and reuses its running engine.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_sdutwsl_cliport_KeyboardBridge_invoke(
+        mut env: JNIEnv,
+        _instance: JObject,
+        input: JString,
+    ) -> jstring {
+        let Ok(value) = env.get_string(&input) else {
+            return std::ptr::null_mut();
+        };
+        let payload: String = value.into();
+        let result = std::panic::catch_unwind(|| super::api::invoke(payload))
+            .unwrap_or_else(|_| r#"{"error":"native runtime failed"}"#.into());
+        env.new_string(result)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+}

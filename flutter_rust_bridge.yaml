@@ -1,0 +1,8 @@
+rust_input: crate::api
+rust_root: crates/ffi
+rust_output: crates/ffi/src/frb_generated.rs
+dart_output: apps/flutter/lib/bridge
+dart_root: apps/flutter
+web: false
+build_runner: false
+add_mod_to_lib: false

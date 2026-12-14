@@ -1,0 +1,35 @@
+"""Bundle the Flutter window with its separately executable Cliport daemon."""
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tarfile
+
+base = Path("apps/flutter/build")
+release = Path("target/release")
+dist = Path("dist")
+dist.mkdir(exist_ok=True)
+arch = platform.machine().lower().replace("amd64", "x86_64").replace("aarch64", "arm64")
+system = platform.system()
+name = f"cliport-{system.lower()}-{arch}"
+
+if system == "Windows":
+    app = base / "windows/x64/runner/Release"
+    assert (app / "cliport.exe").exists()
+    shutil.copy2(release / "cliport.exe", app / "cliport-daemon.exe")
+    shutil.make_archive(str(dist / name), "zip", app)
+elif system == "Darwin":
+    app = base / "macos/Build/Products/Release/cliport.app"
+    binary = app / "Contents/MacOS/cliport-daemon"
+    shutil.copy2(release / "cliport", binary)
+    for path in (binary, app):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(dist / (name + ".zip"))], check=True)
+elif system == "Linux":
+    app = next((base / "linux").glob("*/release/bundle"))
+    assert (app / "cliport").exists()
+    shutil.copy2(release / "cliport", app / "cliport-daemon")
+    with tarfile.open(dist / (name + ".tar.gz"), "w:gz") as archive:
+        archive.add(app, arcname="cliport")
+else:
+    raise SystemExit("Unsupported desktop")

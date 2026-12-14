@@ -25,3 +25,4 @@
 *.hap
 *.app.zip
 **/.cxx/
+/dist/

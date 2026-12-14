@@ -106,6 +106,18 @@ def run(root, stack):
     assert b.paste() == b"two-way"
     a.copy("<b>hello</b>", "text/html")
     wait(lambda: b"hello" in b.paste("text/html"))
+    png = Path("apps/flutter/assets/mark.png").read_bytes()
+    b.copy(png, "image/png")
+    wait(lambda: a.paste("image/png").startswith(b"\x89PNG"))
+    sample = root / "example.txt"
+    sample.write_text("stream a copied file")
+    a.copy(sample.as_uri() + "\r\n", "text/uri-list")
+    saved = wait(lambda: b.call("read").get("file"))
+    assert Path(saved).read_bytes() == sample.read_bytes()
+    wait(lambda: b"example.txt" in b.paste("text/uri-list"))
+    time.sleep(1.2)
+    assert a.call("status")["sent"] == 3
+    assert b.call("status")["sent"] == 2
     a.call("revoke", b.id)
     a.call("stop")
     b.call("stop")
