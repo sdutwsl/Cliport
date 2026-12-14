@@ -1,11 +1,13 @@
 //! Native clipboard adapter: Win32, NSPasteboard, X11 and Wayland data-control.
 //! One owner thread keeps X11 selections alive. Only changes after startup are shared.
+mod monitor;
+
 use anyhow::{Context, Result, ensure};
 use arboard::{Clipboard, ImageData};
 use cliport_core::{Content, Engine};
 use cliport_protocol::{Clip, HTML, Item, MAX_IMAGE, PNG, TEXT};
 use image::{ImageEncoder, ImageReader, codecs::png::PngEncoder};
-use std::{borrow::Cow, io::Cursor, time::Duration};
+use std::{borrow::Cow, io::Cursor};
 
 pub trait ClipboardAdapter {
     fn snapshot(&mut self) -> Result<Option<Content>>;
@@ -48,6 +50,9 @@ fn available<T>(value: Result<T, arboard::Error>) -> Result<Option<T>> {
 
 impl ClipboardAdapter for Native {
     fn snapshot(&mut self) -> Result<Option<Content>> {
+        if monitor::excluded()? {
+            return Ok(None);
+        }
         let board = &mut self.board;
         if let Some(paths) = available(board.get().file_list())?
             && !paths.is_empty()
@@ -129,49 +134,59 @@ fn fingerprint(content: &Content) -> blake3::Hash {
     }
 }
 
-/// Poll and write on the same worker, including the read-back after a native
+/// Read and write on the same worker, including the read-back after a native
 /// conversion. This handles HTML decoration and PNG re-encoding by the OS.
 pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<()> {
     let mut changes = engine.subscribe();
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut board = Native::open(share_files, text_only)?;
+        let mut monitor = monitor::Monitor::open();
         let first = if engine.paused() {
             None
         } else {
             board.snapshot().ok()
         };
         let mut resample = first.is_none();
+        let mut retry = resample && !engine.paused();
         let mut previous = first.flatten().as_ref().map(fingerprint);
         loop {
             let changed = runtime.block_on(async {
                 tokio::select! {
+                    biased;
                     _ = engine.stopped() => None,
                     update = changes.changed() => update.ok().map(|_|true),
-                    _ = tokio::time::sleep(Duration::from_millis(400)) => Some(false),
+                    _ = monitor.wait(retry) => Some(false),
                 }
             });
             let Some(changed) = changed else { break };
             if engine.paused() {
                 resample = true;
+                retry = false;
                 continue;
             }
             if changed {
-                let Some(value) = changes.borrow_and_update().clone() else {
-                    resample = true;
-                    continue;
-                };
-                if let Err(e) = board.apply(&value.content) {
+                // A resume notification carries None. Sample its baseline immediately,
+                // even on an idle clipboard, so the next copy will be recognized.
+                if let Some(value) = changes.borrow_and_update().clone()
+                    && let Err(e) = board.apply(&value.content)
+                {
                     engine.warn(format!("clipboard write failed: {e}"));
                     resample = true;
+                    retry = true;
                     continue;
                 }
                 let readback = board.snapshot().ok();
                 resample = readback.is_none();
+                retry = resample;
                 previous = readback.flatten().as_ref().map(fingerprint);
                 continue;
             }
-            let Ok(item) = board.snapshot() else { continue };
+            let Ok(item) = board.snapshot() else {
+                retry = true;
+                continue;
+            };
+            retry = false;
             if changes.has_changed().unwrap_or(true) {
                 resample = true;
                 continue;

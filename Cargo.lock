@@ -512,8 +512,14 @@ dependencies = [
  "cliport-core",
  "cliport-protocol",
  "image",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
+ "wl-clipboard-rs",
+ "x11rb",
 ]
 
 [[package]]

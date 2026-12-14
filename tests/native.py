@@ -72,9 +72,12 @@ class Instance:
         assert self.daemon.poll() is None
         return json.loads(sp.check_output([*self.cmd, *args], env=self.env, timeout=15))
 
-    def copy(self, text, mime="text/plain"):
+    def copy(self, text, mime="text/plain", sensitive=False):
         cmd = ["wl-copy", "--foreground", "--type", mime] if self.wayland else [
             "xclip", "-selection", "clipboard", "-quiet", "-in", "-target", "UTF8_STRING" if mime == "text/plain" else mime]
+        if sensitive:
+            assert self.wayland
+            cmd.append("--sensitive")
         proc = self.spawn(cmd, stdin=sp.PIPE, stderr=sp.DEVNULL)
         proc.stdin.write(text.encode() if isinstance(text, str) else text)
         proc.stdin.close()
@@ -121,9 +124,15 @@ def run(root, stack):
     time.sleep(1.2)
     assert a.paste() == b"two-way"
     assert b.call("status")["sent"] == 1
+    if b.wayland:
+        b.copy("ordinary words with a confidential clipboard marker", sensitive=True)
+        time.sleep(1)
+        assert a.paste() == b"two-way"
+        assert b.call("status")["sent"] == 1
+    guarded = b.paste()
     a.copy("123456")
     time.sleep(1)
-    assert b.paste() == b"private during pause"
+    assert b.paste() == guarded
     a.copy("<b>hello</b>", "text/html")
     wait(lambda: b"hello" in b.paste("text/html"))
     png = Path("apps/flutter/assets/mark.png").read_bytes()
