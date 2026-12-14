@@ -1,44 +1,81 @@
 # Cliport
 
-[![Rust and native clipboard](https://github.com/sdutwsl/Cliport/actions/workflows/core.yml/badge.svg)](https://github.com/sdutwsl/Cliport/actions/workflows/core.yml)
-[![Security](https://github.com/sdutwsl/Cliport/actions/workflows/security.yml/badge.svg)](https://github.com/sdutwsl/Cliport/actions/workflows/security.yml)
+[![Rust 和原生剪贴板](https://github.com/sdutwsl/Cliport/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/core.yml)
+[![Flutter](https://github.com/sdutwsl/Cliport/actions/workflows/clients.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/clients.yml)
+[![HarmonyOS NEXT](https://github.com/sdutwsl/Cliport/actions/workflows/ohos.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/ohos.yml)
+[![私有中继](https://github.com/sdutwsl/Cliport/actions/workflows/relay.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/relay.yml)
+[![安全检查](https://github.com/sdutwsl/Cliport/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/security.yml)
 
-在同一局域网的设备之间同步剪贴板。Rust 核心用 mDNS 发现设备，用 Iroh QUIC 建立加密连接。首次配对要求两端核对六位码。无需账号，默认关闭公网上的发现服务、中继、文件接收和历史记录。
+Cliport 让你在一台设备上复制，在另一台设备上粘贴。局域网内用 mDNS 找到附近设备，双方核对六位配对码后，通过 Iroh 的加密 QUIC 连接互传内容。无需账号或中心服务器。远程使用可配置[私有中继](server/relay/README.md)。
 
-## 桌面端快速开始
+**开发预览版**。默认关闭公网中继、文本历史、文件接收和复制文件时自动发送。请只配对自己信任的设备，复制密码前先暂停同步。
 
-有 Nix 的机器可运行 `nix run . -- daemon`。使用 Cargo 时需要 Rust、C 编译器和 `protoc`。
+![Cliport 的 Linux 桌面窗口，已直连一台测试设备，另发现一台附近设备](docs/desktop.png)
+
+## 开始使用
+
+使用启用了 Flakes 的 NixOS 或 Linux 时，可以直接运行图形客户端。
+
+```sh
+nix run github:sdutwsl/Cliport#gui
+```
+
+其他平台可从 [Verify release packages](https://github.com/sdutwsl/Cliport/actions/workflows/release.yml) 最近一次成功运行的 **Artifacts** 下载 `cliport-verified-packages`。GitHub 要求登录。预览构建保留 14 天，包含六个平台的包和 `SHA256SUMS`。也可以[从源码构建](docs/development.md)。
+
+1. 在同一局域网的两台设备上打开 Cliport。移动端先保持应用在前台。
+2. 在一端「附近设备」点击「配对」。未发现时，在对端「本机信息」查看完整公钥和 UDP 地址，再选「手动配对」。IPv6 地址写成 `[fd00::2]:45678`。
+3. 核对两端显示的设备和六位数字。两端都在两分钟内确认后才开始同步。配对码不一致或不认识对方时请选择「拒绝」。
+4. 看到「直连」或「中继」后，复制一段**新文本**试试。移动端可在「发送」页粘贴并发送。可信设备会自动重连，离线内容不会补发。
+
+桌面窗口和同步进程独立运行。关闭窗口后同步仍会继续。可在托盘里暂停或停止，也可用 CLI 控制。请在「设置」中按需开启富文本、图片、文件和本机历史。
+
+## 平台与预览包
+
+| 平台 | 同步方式 | 构建产物与限制 |
+| --- | --- | --- |
+| Linux | X11、支持 data-control 的 Wayland 桌面可后台同步 | x86-64 tar.gz，基于 Ubuntu 24.04。NixOS 推荐 Flake。GNOME Wayland 另附[纯文本扩展](docs/development.md#gnome-wayland) |
+| Windows | Win32 剪贴板与独立守护进程 | x86-64 zip，解压后运行 `cliport.exe` |
+| macOS | NSPasteboard 与独立守护进程 | Apple Silicon zip，临时签名，未公证 |
+| HarmonyOS NEXT | ArkUI 前台收取，手动发送或授权后监听文本与 HTML | [ARM64 HAP](apps/ohos/README.md)，未签名，鸿蒙 PC 真机权限与后台行为待验证 |
+| Android | 前台接收，可选前台文本监听、系统分享和手动输入法面板 | ARM64 APK，预览用调试签名 |
+| iOS | 前台收取，主动粘贴或从分享扩展导入草稿 | [ARM64 设备版 .app](apps/flutter/README.md)，含分享扩展，未签名，需配置 App Group 与相应授权 |
+
+移动端默认仅同步文本。在允许富内容后，可选择 PNG、单个文件，或粘贴带有 HTML 的文本发送。移动系统会限制后台运行和剪贴板读取。支持构建不等于所有设备均可无感后台同步。
+
+## 命令行
+
+使用 Rust 工具链、C 编译器和 `protoc`，或先进入 `nix develop`。在两台机器的仓库根目录分别运行以下命令。可把 `Office` 改为易辨认的名称。
 
 ```sh
 cargo build --locked -p cliport
 ./target/debug/cliport daemon --name Office
 ```
 
-在另一台机器上也启动守护进程。在各自的新终端里执行下列操作，命令中的公钥均指对端的完整 ID。
+在各自的另一终端运行 `export PATH="$PWD/target/debug:$PATH"`。打包版中 CLI 的文件名是 `cliport-daemon` 或 `cliport-daemon.exe`，子命令相同。
 
-1. 运行 `cliport status` 查看设备。若 mDNS 不可用，向对端索取 ID、IPv4 和 UDP 端口。
-2. 在发起端运行 `cliport pair <对端ID>`，也可以指定 `--address 192.168.1.20:45678`。
-3. 两端再次运行 `cliport status` 并核对 pending 中的设备和六位码。仅在一致时，双方分别执行 `cliport approve <对端ID> <六位码>`。可用 `cliport reject <对端ID>` 拒绝。
-4. 等待双方 trusted 中的 online 变为 true，然后复制新的文本、HTML 或图片。可用 `cliport pause`、`cliport resume` 和 `cliport revoke <对端ID>` 控制同步。
+| 要做的事 | 命令 |
+| --- | --- |
+| 查看本机、候选地址、附近设备、待确认请求和连接路径 | `cliport status` |
+| 从一端发起配对 | `cliport pair <对端公钥>`，可附加 `--address 192.168.1.20:45678` |
+| 在两端查看 `pending` 并各自确认 | `cliport approve <对端公钥> <六位码>` |
+| 拒绝或撤销 | `cliport reject <对端公钥>`、`cliport revoke <对端公钥>` |
+| 主动发送 | `printf 'hello' \| cliport send`、`cliport send-image photo.png`、`cliport send-file report.pdf` |
+| 查看最近一次同步或文件收件箱 | `cliport read`、`cliport inbox` |
+| 控制同步 | `cliport pause`、`cliport resume`、`cliport stop` |
+| 查看或清除本机文本历史 | `cliport history`、`cliport clear-history` |
 
-使用 `--headless` 测试时，运行 `printf 'hello' | cliport send` 发送，在另一端用 `cliport read` 查看最新事件。每个独立进程需单独的 `--data-dir`。命令默认将数据存入当前用户的应用数据目录，请妥善保护其中的私钥。
+在无桌面的环境中可运行 `cliport daemon --headless`，通过 `send` 和 `read` 收发。用 `--data-dir` 为每个实例指定不同的私有目录。更多选项见 `cliport daemon --help`。
 
-## 隐私与边界
+## 隐私与数据
 
-- 请仅与自己信任的设备配对。新内容直发所有在线可信设备，不转发其他设备的消息，不补发离线期间的内容。设备名称、操作系统、端口、公钥会广播给局域网，可用 `--no-mdns` 关闭。
-- 过滤器拦截部分验证码、密钥和凭据，不能识别所有密码。复制敏感内容前请暂停。可选 `--history` 会在本地 SQLite 明文保留最近 50 条短文本。使用 `cliport clear-history` 清除。
-- 文件接收需显式使用 `--receive-files`。接收的文件保留在配置目录的 inbox 中。用 `cliport send-file <路径>` 主动发送，或用 `--share-files` 开启单文件剪贴板自动发送。上限 512 MiB。收到的文件不会自动打开。
-- 使用 `--relay https://relay.example.org` 可让配置同一中继的设备通过 ID 远程配对。网络运营者仍能观察连接元数据。
-- 本项目处于开发阶段，尚未进行独立安全审计。
+- 新内容直接发给当时在线的每台可信设备。接收方不会继续转发。暂停状态在重启后保留。撤销设备会关闭本机与它的会话。
+- 局域网可见设备名、系统类型、公钥和端口。可关闭自动发现或使用 `--no-mdns`。只有明确配置中继才会尝试跨网连接。
+- 敏感内容过滤只能识别部分验证码和凭据，无法识别所有密码或检查图片、文件内的秘密。配对前请阅读[协议与信任边界](docs/architecture.md)。
+- 私钥、信任关系和逻辑时钟保存在应用数据目录的 SQLite 中。开启 `--history` 后会明文保留最近 50 条短文本。关闭记录不会删除已有条目。
+- `--receive-files` 允许接收文件，`--share-files` 允许自动分享单个复制的文件。单文件上限 512 MiB。接收文件保存在私有 `inbox`，不会自动打开，清除文本历史也不会删除文件。
 
-## 开发
+## 开发与验证
 
-```sh
-nix develop
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --locked
-python3 tests/native.py --wayland --mdns
-```
-
-原生测试用独立的 Xvfb 和无头 Sway 显示会话。无需修改桌面配置。
+- [构建、测试与 GitHub Actions](docs/development.md)
+- [核心架构、协议和数据边界](docs/architecture.md)
+- [Flutter 与原生移动端](apps/flutter/README.md) · [HarmonyOS NEXT](apps/ohos/README.md) · [私有中继](server/relay/README.md)

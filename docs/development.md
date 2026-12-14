@@ -1,0 +1,94 @@
+# 构建与验证
+
+所有命令均从仓库根目录运行。普通局域网同步只需两台客户端，私有中继是独立的可选组件。
+
+## 获取预览包
+
+在 [Verify release packages](https://github.com/sdutwsl/Cliport/actions/workflows/release.yml) 的成功运行中，选择 `cliport-verified-packages`。或使用已登录的 GitHub CLI，在具备 `sha256sum` 的终端下载并校验。
+
+```sh
+repo=sdutwsl/Cliport
+run_id=$(gh run list -R "$repo" --workflow release.yml --status success --limit 1 \
+  --json databaseId --jq '.[0].databaseId')
+test -n "$run_id" &&
+  gh run download "$run_id" -R "$repo" -n cliport-verified-packages -D "dist/$run_id" &&
+  (cd "dist/$run_id" && sha256sum --check SHA256SUMS)
+```
+
+预览包保留 14 天。校验和用于核对下载是否完整，请同时核对运行所属的仓库、分支和提交。Android 为调试签名的 ARM64 预览包，iOS 和鸿蒙需要自行签名。macOS 使用临时签名，未公证。没有向应用商店发布。
+
+## Nix 与桌面
+
+```sh
+nix flake check --no-build
+nix build
+./result/bin/cliport --help
+nix build .#gui --out-link result-gui
+./result-gui/bin/cliport-ui
+```
+
+默认包是 CLI 和 daemon。`gui` 和 `gnome` 是 Linux 输出。图形包带有桌面入口并指定同一套 Rust 守护进程。也可用 `nix run .#gui` 直接运行，或 `nix run . -- status` 控制正在运行的实例。
+
+使用 Cargo 构建需要 Rust 1.95 或更高版本、C 工具链和 Protobuf 编译器。CI 使用稳定版 Rust。Windows 需 MSVC 工具链，macOS 需 Xcode。Flutter 开发环境和预览构建见 [Flutter 客户端](../apps/flutter/README.md)。
+
+### GNOME Wayland
+
+可选扩展源码位于 [apps/gnome](../apps/gnome/cliport@sdutwsl.github.io)。Linux 预览包内有 `cliport@sdutwsl.github.io.shell-extension.zip`，Nix 可用 `nix build .#gnome --out-link result-gnome` 单独构建。构建和测试不会安装或启用扩展。
+
+在已有授权的 GNOME Shell 扩展环境中，扩展需能在 Shell 的 PATH 找到 `cliport-daemon` 或 `cliport`。Nix 版本已写入匹配的 CLI 路径。图形设置选「使用 GNOME Shell 扩展」，或用 `cliport daemon --headless --text-only`。扩展仅在解锁、有在线可信设备、守护进程处于无界面纯文本模式且未暂停时处理剪贴板。普通 X11 和支持 data-control 的 Wayland 环境无需此扩展。
+
+### Linux 非 Nix 发行包
+
+Ubuntu 24.04 x86-64 包依赖 GTK 3、Ayatana AppIndicator、EGL 和可用的 OpenGL 驱动。解压后保留 `data`、`lib` 和两个可执行文件的相对位置，运行 `./cliport/cliport`。若窗口无法启动，先用 `ldd ./cliport/cliport` 查看缺失的动态库，再试 `./cliport/cliport-daemon --help`。NixOS 推荐直接使用 Flake。
+
+## 本地回归测试
+
+```sh
+nix develop
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked -p cliport -p cliport-ffi
+python3 tests/peers.py
+python3 tests/discovery.py
+python3 tests/native.py --wayland --mdns
+python3 tests/gnome.py
+python3 tests/bundle.py --bundle ./result-gui/bin
+```
+
+- `peers.py` 在临时目录创建两个无界面实例，使用回环地址测试配对、UTF-8、文件授权、暂停和撤销。
+- `discovery.py` 使用 mDNS 和两个临时身份。双方重启后必须在新端口上重新连接，不得重放之前的文本。
+- `native.py` 启动独立 Xvfb 和无头 Sway 会话。去掉 `--wayland` 可测两个 X11 会话，去掉 `--mdns` 可改用回环直连。测试包括启动基准、暂停恢复、敏感标记、双向传输和回声抑制。
+- `gnome.py` 使用 GJS、两个真实核心和内存剪贴板模拟 Shell 回调。完整 GNOME Shell 会话仍需单独验证。
+- `bundle.py` 使用独立 Xvfb、临时主目录和软件渲染器，检查从窗口启动守护进程及关闭窗口后的同步服务。生成演示截图时另加 `--screenshot <路径>`，需要 ImageMagick 和局域网多播。
+- `hosted_desktop.py` 只允许在 GitHub 托管的临时 Windows 和 macOS 运行器上写入测试剪贴板。它会拒绝在普通个人电脑上运行。
+
+带 mDNS 的测试会在局域网投放临时测试设备的广播。私有中继测试使用本机回环和临时证书，详见[中继测试说明](../server/relay/README.md#隔离验证)。
+
+## GitHub Actions
+
+| 工作流 | 检查内容 |
+| --- | --- |
+| [Rust 与原生剪贴板](../.github/workflows/core.yml) | Linux、Windows、Intel Mac 上的 Rust 测试，格式与 Clippy，端口变更后的发现和重连，X11、Sway、GNOME 桥接及 Nix GUI 启动 |
+| [Flutter 客户端](../.github/workflows/clients.yml) | Dart 格式与分析、不同屏幕尺寸、FFI 与 CLI 配对、Nix 依赖锁和五个平台的构建。桌面包实际启动 daemon，移动端在构建时执行 CodeQL |
+| [HarmonyOS NEXT](../.github/workflows/ohos.yml) | 校验固定 SDK 归档的 SHA-256，交叉编译 Rust，构建未签名 HAP，验证权限、动态依赖与原生 ABI |
+| [私有中继](../.github/workflows/relay.yml) | 编译上游 Iroh Relay，检查生产配置模板的 TLS 1.3 握手，关闭 mDNS 后按公钥配对并双向同步 |
+| [安全与工作流](../.github/workflows/security.yml) | RustSec 依赖审计、actionlint、ShellCheck、Python 语法及 Actions、Rust、Python、JavaScript、C/C++ 的 CodeQL |
+| [六平台包校验](../.github/workflows/release.yml) | 对同一次运行的六个包核对文件结构、原生架构、桥接符号等，生成并复核 SHA256SUMS |
+
+[Dependabot](../.github/dependabot.yml) 每周检查 Cargo、GitHub Actions 和 Pub 版本。依赖更新需通过检查并经人工审核。涉及 Flutter 锁文件时要同步生成 `nix/pubspec.lock.json`。
+
+有仓库写权限的维护者可以手动运行预览打包。手动运行只生成 Actions 构件。只有推送已存在的 `v*` 版本标签，工作流才会在校验成功后创建 GitHub Release 草稿。
+
+```sh
+gh workflow run release.yml --ref main
+gh run list --workflow release.yml --limit 3
+```
+
+## 排查连接问题
+
+1. 在设备页查看本机信息，或执行 `cliport status`。核对完整公钥、当前端口和 `warning`。请勿将 `control`、`cliport.sqlite3`、配对码或剪贴板内容粘贴到公开问题中。
+2. 设备发现依赖局域网多播。若网络隔离了客户端或不传递多播，先尝试用双方实际可达的局域网地址和完整公钥直接配对。多个网卡时注意虚拟机、容器与 Wi-Fi 的地址可能不同。
+3. 看到「已配对」但没有同步时，分别检查在线状态、暂停开关、内容类型、文件接收开关和移动端前台权限。先试一段新的无敏感标记的文本。
+4. 有多个实例时，检查窗口和 CLI 是否使用相同的 `CLIPORT_DATA_DIR`。同一数据目录只允许一个核心实例。已有 Unix 目录过于开放时选择一个新的私有目录。
+5. 远程同步要求双方配置同一个中继，并由中继允许两台设备的公钥。检查 `relay_connected` 后再发起配对。真实公网穿透成功率取决于两端网络，回环中继测试不覆盖该场景。

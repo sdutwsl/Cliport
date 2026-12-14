@@ -1,9 +1,46 @@
-# Cliport UI
+# Flutter 客户端
 
-Use Flutter 3.50.1. Run `flutter pub get --enforce-lockfile` here.
+CI 固定使用 Flutter 3.50.1 和 flutter_rust_bridge 2.13.0。桌面窗口调用独立 daemon，移动端通过 FRB 调用进程内的核心。鸿蒙客户端使用[独立的 ArkUI 项目](../ohos/README.md)。
 
-- On desktop, build the CLI with `cargo build --locked -p cliport` at the repository root. Set `CLIPORT_BIN` to its absolute path and run `flutter run -d linux`, `flutter run -d windows` or `flutter run -d macos`. The CI bundles include a sibling executable named `cliport-daemon`.
-- For an Android ARM64 preview, run `scripts/build-android.sh` at the repository root with the Android SDK, NDK, cargo-ndk and Rust target `aarch64-linux-android`. Preview builds use a debug signing identity. The optional keyboard is a clipboard panel with explicit send and paste buttons. It does not process typing.
-- For an unsigned iOS device build, run `scripts/build-ios.sh` on macOS with Xcode and the Rust target `aarch64-apple-ios`. To run it on a device, provision both targets and the App Group. The main app requests the multicast entitlement. A share extension stages one protected text file in the group for import on next open. Drafts more than two minutes old are discarded when read. Sharing never sends without confirmation.
+## 本地开发
 
-To refresh bindings, use `flutter_rust_bridge_codegen generate` version 2.13.0 with cargo-expand in the repository root. Rebuild the Rust library and Flutter client together. Run `flutter analyze` and `flutter test` here to check both layout sizes.
+在仓库根目录运行。Nix 环境可先进入 `nix develop .#ui`。
+
+```sh
+cargo build --locked -p cliport -p cliport-ffi
+export CLIPORT_BIN="$PWD/target/debug/cliport"
+export CLIPORT_FFI="$PWD/target/debug/libcliport_ffi.so"
+cd apps/flutter
+flutter pub get --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub
+flutter run -d linux
+```
+
+上例面向 Linux。macOS 和 Windows 需使用本机可执行文件和动态库的后缀，选择对应的 Flutter 设备。设置两个路径后，桥接测试会使用临时数据目录启动真实的 Rust 核心与无桌面守护进程，关闭 mDNS 并互传文本。缺少任一路径时会跳过这项测试。
+
+桌面发布包内含同目录的 `cliport-daemon`。窗口优先连接已有实例，找不到时再启动守护进程。托盘不可用时仍可用 CLI 控制同步。若要使用独立测试配置，请在启动窗口前把 `CLIPORT_DATA_DIR` 指向一个空的新目录。
+
+## Android
+
+构建脚本需要 Android SDK、NDK、JDK 21、cargo-ndk 和 Rust 目标 `aarch64-linux-android`。从仓库根目录运行 `scripts/build-android.sh`。预览 APK 位于 `apps/flutter/build/app/outputs/flutter-apk/app-release.apk`，仅含 ARM64，使用调试签名。不同构建环境的调试证书可能不同。
+
+- 默认在前台接收。可从系统分享菜单导入文本草稿，点击发送后才会发给可信设备。
+- 开启「前台自动发送」后，只在窗口有焦点、应用活跃且有在线设备时读取新文本。系统标记为敏感的内容会跳过。参见 [Android 10 起的剪贴板读取限制](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data)。
+- 可选的输入法面板只提供手动发送、粘贴和切换入口。它不读取宿主输入框文本，不记录按键。使用普通应用功能无需启用输入法。
+- 在设置中关闭「仅同步文本」后可发送 PNG、HTML 或单个文件。接收的图片通过临时只读 URI 提供给粘贴目标，收到的文件通过系统选择器导出。
+
+## iOS
+
+在 macOS 上准备 Xcode 和 Rust 目标 `aarch64-apple-ios`。从仓库根目录运行 `scripts/build-ios.sh`。脚本构建未签名的 `Runner.app`，检查 `CliportShare.appex` 和 Rust 桥接符号。
+
+真机需要给主应用和分享扩展分别签名，配置相同的 App Group（当前为 `group.dev.sdutwsl.cliport`），以及局域网访问和多播相关授权。主应用在前台接收，通过用户主动粘贴读取剪贴板，写入时限制为本机。分享扩展将文本写入受文件保护的临时草稿。主应用下次打开时会删除草稿，只将两分钟内的内容送入编辑器供用户确认。
+
+## 更新依赖或桥接
+
+在仓库根目录执行。FRB 生成需要 `flutter_rust_bridge_codegen` 2.13.0 和 `cargo-expand`。调整 Rust 对外接口后同步重建两端。更新 Flutter 锁文件后重新生成 Nix 依赖清单。
+
+```sh
+flutter_rust_bridge_codegen generate
+dart --packages=apps/flutter/.dart_tool/package_config.json scripts/flutter-lock.dart > nix/pubspec.lock.json
+```
