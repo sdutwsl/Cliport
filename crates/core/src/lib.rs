@@ -427,25 +427,25 @@ impl Engine {
             }
             Request::SendImage { path } => {
                 use tokio::io::AsyncReadExt;
-                ensure!(
-                    !self.0.config.text_only && !self.paused(),
-                    "images disabled"
-                );
-                let meta = tokio::fs::symlink_metadata(&path).await?;
-                ensure!(
-                    meta.is_file() && meta.len() <= MAX_IMAGE as u64,
-                    "expected a PNG up to 12 MiB"
-                );
-                let mut data = Vec::with_capacity(meta.len() as usize);
-                tokio::fs::File::open(path)
-                    .await?
-                    .take(MAX_IMAGE as u64 + 1)
-                    .read_to_end(&mut data)
+                ensure!(!self.0.config.text_only, "images disabled");
+                let delivered = self
+                    .publish_with(true, async move {
+                        let meta = tokio::fs::symlink_metadata(&path).await?;
+                        ensure!(
+                            meta.is_file() && meta.len() <= MAX_IMAGE as u64,
+                            "expected a PNG up to 12 MiB"
+                        );
+                        let mut data = Vec::with_capacity(meta.len() as usize);
+                        tokio::fs::File::open(path)
+                            .await?
+                            .take(MAX_IMAGE as u64 + 1)
+                            .read_to_end(&mut data)
+                            .await?;
+                        Ok(Content::Clip(Clip {
+                            items: vec![Item::new(PNG, data)],
+                        }))
+                    })
                     .await?;
-                let clip = Clip {
-                    items: vec![Item::new(PNG, data)],
-                };
-                let delivered = self.publish(Content::Clip(clip), true).await?;
                 return Ok(json!({"delivered": delivered}));
             }
             Request::ReadImage { revision } => {

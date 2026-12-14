@@ -28,10 +28,28 @@ impl Native {
     }
 }
 
+// A temporarily locked clipboard is not an empty clipboard. Treating it as
+// empty can turn old content into a "new" copy on the next successful poll.
+fn available<T>(value: Result<T, arboard::Error>) -> Result<Option<T>> {
+    match value {
+        Ok(data) => Ok(Some(data)),
+        Err(
+            arboard::Error::ContentNotAvailable
+            | arboard::Error::ClipboardNotSupported
+            | arboard::Error::ConversionFailure,
+        ) => Ok(None),
+        // X11 selection owners (including xclip) can answer an unsupported
+        // target with a different type. Probe the remaining formats as well.
+        #[cfg(target_os = "linux")]
+        Err(arboard::Error::Unknown { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl ClipboardAdapter for Native {
     fn snapshot(&mut self) -> Result<Option<Content>> {
         let board = &mut self.board;
-        if let Ok(paths) = board.get().file_list()
+        if let Some(paths) = available(board.get().file_list())?
             && !paths.is_empty()
         {
             return Ok(if self.share_files && paths.len() == 1 {
@@ -40,9 +58,9 @@ impl ClipboardAdapter for Native {
                 None
             });
         }
-        let text = board.get_text().ok().filter(|s| !s.is_empty());
+        let text = available(board.get_text())?.filter(|s| !s.is_empty());
         if !self.text_only
-            && let Ok(html) = board.get().html()
+            && let Some(html) = available(board.get().html())?
             && !html.is_empty()
         {
             let mut items = vec![Item::new(HTML, html)];
@@ -55,7 +73,7 @@ impl ClipboardAdapter for Native {
             return Ok(Some(Content::Clip(Clip::text(text))));
         }
         if !self.text_only
-            && let Ok(img) = board.get_image()
+            && let Some(img) = available(board.get_image())?
         {
             ensure!(img.bytes.len() <= 64 * 1024 * 1024, "image too large");
             let mut png = Vec::new();
@@ -118,8 +136,13 @@ pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<(
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut board = Native::open(share_files, text_only)?;
-        let mut previous = board.snapshot().ok().flatten().as_ref().map(fingerprint);
-        let mut paused = engine.paused();
+        let first = if engine.paused() {
+            None
+        } else {
+            board.snapshot().ok()
+        };
+        let mut resample = first.is_none();
+        let mut previous = first.flatten().as_ref().map(fingerprint);
         loop {
             let changed = runtime.block_on(async {
                 tokio::select! {
@@ -130,37 +153,37 @@ pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<(
             });
             let Some(changed) = changed else { break };
             if engine.paused() {
-                paused = true;
+                resample = true;
                 continue;
             }
             if changed {
                 let Some(value) = changes.borrow_and_update().clone() else {
-                    paused = true;
+                    resample = true;
                     continue;
                 };
                 if let Err(e) = board.apply(&value.content) {
                     engine.warn(format!("clipboard write failed: {e}"));
+                    resample = true;
                     continue;
                 }
-                previous = board
-                    .snapshot()
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    .map(fingerprint)
-                    .or_else(|| Some(fingerprint(&value.content)));
-                paused = false;
+                let readback = board.snapshot().ok();
+                resample = readback.is_none();
+                previous = readback.flatten().as_ref().map(fingerprint);
                 continue;
             }
             let Ok(item) = board.snapshot() else { continue };
+            if changes.has_changed().unwrap_or(true) {
+                resample = true;
+                continue;
+            }
             let key = item.as_ref().map(fingerprint);
-            let fresh = key != previous && !paused;
+            let fresh = key != previous && !resample;
             previous = key;
-            paused = false;
+            resample = false;
             if fresh && let Some(content) = item {
-                let app = engine.clone();
+                let transfer = engine.publish(content, false);
                 runtime.spawn(async move {
-                    if let Err(e) = app.publish(content, false).await {
+                    if let Err(e) = transfer.await {
                         tracing::debug!("local change skipped: {e}");
                     }
                 });

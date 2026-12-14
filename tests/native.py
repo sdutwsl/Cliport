@@ -114,9 +114,16 @@ def run(root, stack):
     wait(lambda: a.paste() == b"two-way")
     time.sleep(1.2)
     assert a.call("status")["sent"] == b.call("status")["sent"] == 1
+    b.call("pause")
+    b.copy("private during pause")
+    wait(lambda: b.paste() == b"private during pause")
+    b.call("resume")
+    time.sleep(1.2)
+    assert a.paste() == b"two-way"
+    assert b.call("status")["sent"] == 1
     a.copy("123456")
     time.sleep(1)
-    assert b.paste() == b"two-way"
+    assert b.paste() == b"private during pause"
     a.copy("<b>hello</b>", "text/html")
     wait(lambda: b"hello" in b.paste("text/html"))
     png = Path("apps/flutter/assets/mark.png").read_bytes()

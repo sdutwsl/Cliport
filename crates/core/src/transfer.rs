@@ -9,6 +9,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::watch,
     task::JoinSet,
     time::timeout,
 };
@@ -16,6 +17,12 @@ use tokio::{
 const TRANSFER: Duration = Duration::from_secs(300);
 const HEADER: Duration = Duration::from_secs(15);
 const CHUNK: usize = 64 * 1024;
+
+struct Publication {
+    sessions: Vec<Connection>,
+    winner: (u64, String),
+    epoch: watch::Receiver<()>,
+}
 
 // Keep the original open handle. A later rename must not redirect an approved
 // transfer to another file. Recheck each chunk before putting it on the wire.
@@ -168,18 +175,52 @@ pub(super) fn inbox(dir: &Path) -> Result<serde_json::Value> {
 
 impl Engine {
     /// Send directly to each connected, trusted peer. Received events are never forwarded.
-    pub async fn publish(&self, content: Content, apply: bool) -> Result<usize> {
-        let mut epoch = self.0.pause_epoch.subscribe();
-        tokio::select! {
-            biased;
-            _ = epoch.changed() => anyhow::bail!("paused"),
-            _ = self.stopped() => anyhow::bail!("stopped"),
-            result = self.publish_inner(content, apply) => result,
+    pub fn publish(
+        &self,
+        content: Content,
+        apply: bool,
+    ) -> impl Future<Output = Result<usize>> + Send + 'static + use<> {
+        self.publish_with(apply, std::future::ready(Ok(content)))
+    }
+
+    // Capture the audience before a file is opened or a desktop task is queued.
+    // A peer joining later must never get a copy, even if it has the same key
+    // as a disconnected session. A newer edit also cancels a slow preparation.
+    pub(super) fn publish_with<F>(
+        &self,
+        apply: bool,
+        load: F,
+    ) -> impl Future<Output = Result<usize>> + Send + 'static + use<F>
+    where
+        F: Future<Output = Result<Content>> + Send + 'static,
+    {
+        let start = {
+            let s = self.state();
+            (!s.paused).then(|| Publication {
+                sessions: s.online.values().cloned().collect(),
+                winner: s.winner.clone(),
+                epoch: self.0.pause_epoch.subscribe(),
+            })
+        };
+        let app = self.clone();
+        async move {
+            let start = start.context("paused")?;
+            let mut epoch = start.epoch.clone();
+            tokio::select! {
+                biased;
+                _ = epoch.changed() => anyhow::bail!("paused"),
+                _ = app.stopped() => anyhow::bail!("stopped"),
+                result = async { app.publish_inner(start, load.await?, apply).await } => result,
+            }
         }
     }
 
-    async fn publish_inner(&self, content: Content, apply: bool) -> Result<usize> {
-        ensure!(!self.paused(), "paused");
+    async fn publish_inner(
+        &self,
+        start: Publication,
+        content: Content,
+        apply: bool,
+    ) -> Result<usize> {
         let (body, source) = match &content {
             Content::Clip(clip) => {
                 ensure!(
@@ -196,9 +237,10 @@ impl Engine {
                 (Body::File(file), Some(source))
             }
         };
-        let (peers, clock) = {
+        let clock = {
             let mut s = self.state();
-            ensure!(!s.paused, "paused");
+            ensure!(!s.paused && !start.epoch.has_changed()?, "paused");
+            ensure!(s.winner == start.winner, "superseded");
             let clock = s.clock + 1;
             self.commit(
                 &mut s,
@@ -209,7 +251,7 @@ impl Engine {
                 },
                 apply,
             )?;
-            (s.online.values().cloned().collect::<Vec<_>>(), clock)
+            clock
         };
         let update = Arc::new(Update {
             origin: self.0.endpoint.id().as_bytes().to_vec(),
@@ -218,7 +260,15 @@ impl Engine {
             body: Some(body),
         });
         let mut jobs = JoinSet::new();
-        for peer in peers {
+        for peer in start.sessions {
+            if !self
+                .state()
+                .online
+                .get(&peer.remote_id().to_string())
+                .is_some_and(|c| c.stable_id() == peer.stable_id())
+            {
+                continue;
+            }
             let limit = if source.is_some() { TRANSFER } else { HEADER };
             jobs.spawn(timeout(limit, send(peer, update.clone(), source.clone())));
         }

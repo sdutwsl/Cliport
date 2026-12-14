@@ -308,3 +308,93 @@ async fn rich_clipboard_is_opt_in_on_text_only_peers() -> Result<()> {
     tokio::join!(a.close(), b.close(), c.close());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_work_cannot_cross_a_pairing_pause_or_newer_edit() -> Result<()> {
+    use cliport_core::Content;
+    let tmp = tempfile::tempdir()?;
+    let start = |name: &str| {
+        Engine::start(Config {
+            dir: tmp.path().join(name),
+            mdns: false,
+            receive_files: true,
+            ..Config::default()
+        })
+    };
+    let a = start("a").await?;
+    let b = start("b").await?;
+    let c = start("c").await?;
+    pair(&a, &b).await?;
+    let file = tmp.path().join("queued.txt");
+    std::fs::write(&file, "visible only to b")?;
+    // Delay polling the future deterministically instead of racing disk reads.
+    let queue = || a.publish(Content::File(file.clone()), false);
+    let earlier = queue();
+    pair(&a, &c).await?;
+    assert_eq!(earlier.await?, 1);
+    assert_eq!(b.request(Inbox).await?.as_array().unwrap().len(), 1);
+    assert!(c.request(Read).await?.is_null());
+    let interrupted = queue();
+    a.request(Pause { paused: true }).await?;
+    let while_paused = queue();
+    a.request(Pause { paused: false }).await?;
+    assert!(interrupted.await.is_err());
+    assert!(while_paused.await.is_err());
+    let stale = queue();
+    a.request(Send {
+        text: "newer text".into(),
+    })
+    .await?;
+    assert!(stale.await.is_err());
+    for app in [&a, &b, &c] {
+        assert_eq!(app.request(Read).await?["text"], "newer text");
+    }
+    assert_eq!(b.request(Inbox).await?.as_array().unwrap().len(), 1);
+    assert_eq!(c.request(Inbox).await?, serde_json::json!([]));
+    tokio::join!(a.close(), b.close(), c.close());
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_network_scope_and_relay_url_constraints() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for (index, url) in [
+        "http://relay.example.org/",
+        "https://user@relay.example.org/",
+        "https://relay.example.org/redirect",
+        "https://relay.example.org/?key=example",
+        "https://relay.example.org/#fragment",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let config = Config {
+            dir: tmp.path().join(format!("invalid-{index}")),
+            mdns: false,
+            relay: Some(url.to_string()),
+            ..Config::default()
+        };
+        assert!(Engine::start(config).await.is_err());
+    }
+    let app = Engine::start(Config {
+        dir: tmp.path().join("local"),
+        mdns: false,
+        ..Config::default()
+    })
+    .await?;
+    assert!(app.request(Status).await?["relay"].is_null());
+    assert_eq!(app.request(Status).await?["relay_connected"], false);
+    let id = iroh::SecretKey::generate().public().to_string();
+    for addr in ["203.0.113.1:1234", "[2001:db8::10]:1234", "127.0.0.1:0"] {
+        assert!(
+            app.request(Pair {
+                id: id.clone(),
+                address: Some(addr.parse()?)
+            })
+            .await
+            .is_err()
+        );
+    }
+    app.close().await;
+    Ok(())
+}

@@ -127,3 +127,43 @@ pub async fn call(dir: &Path, command: &Request) -> Result<Value> {
         .cloned()
         .context("missing control response")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn sockets() -> Result<(TcpStream, TcpStream)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let (client, (server, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        Ok((client, server))
+    }
+
+    #[tokio::test]
+    async fn both_sides_verify_the_daemon_key_and_opposite_roles() -> Result<()> {
+        for (other, server_role, valid) in [
+            ([1; 32], true, true),
+            ([2; 32], true, false),
+            ([1; 32], false, false),
+        ] {
+            let (mut client, mut server) = sockets().await?;
+            let (a, b) = tokio::join!(
+                authenticate(&mut client, &[1; 32], false),
+                authenticate(&mut server, &other, server_role)
+            );
+            assert_eq!(a.is_ok(), valid);
+            assert_eq!(b.is_ok(), valid);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_control_frame_rejected_before_reading_body() -> Result<()> {
+        let (mut client, mut server) = sockets().await?;
+        client.write_u32((MAX_JSON + 1) as u32).await?;
+        assert!(timeout(AUTH, packet(&mut server)).await?.is_err());
+        Ok(())
+    }
+}

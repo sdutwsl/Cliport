@@ -206,10 +206,15 @@ class _DashboardState extends State<Dashboard>
         }
       } on MissingPluginException {
         // An unsigned iOS build can omit the optional share extension.
+      } on PlatformException catch (e) {
+        if (e.code != 'inactive') rethrow;
+        baseline = null;
+        return;
       }
     }
     if (paused || !active) {
       baseline = null;
+      if (paused) applied = current['revision'] as String?;
       return;
     }
     final revision = current['revision'] as String?;
@@ -248,6 +253,10 @@ class _DashboardState extends State<Dashboard>
         }
         applied = event;
       } catch (e) {
+        if (e is PlatformException && e.code == 'inactive') {
+          baseline = null;
+          return;
+        }
         // A missing platform format should not disconnect the device dashboard.
         if (mounted) notice('无法写入剪贴板。$e');
         applied = event;
@@ -255,13 +264,23 @@ class _DashboardState extends State<Dashboard>
       return;
     }
     if (Platform.isAndroid && client.options['foreground'] == true && active) {
+      if (online == 0) {
+        baseline = null;
+        return;
+      }
       final item = await NativeClient.sharing.invokeMapMethod<String, String>(
         'readSafeText',
       );
-      final text = item?['text'] ?? '';
+      // Loss of focus or an OS-marked secret invalidates the baseline. Never
+      // send the first clipboard snapshot after access becomes available again.
+      final text = item?['text'];
+      if (text == null || !active || paused) {
+        baseline = null;
+        return;
+      }
       final changed = baseline != null && baseline != text;
       baseline = text;
-      if (changed && text.isNotEmpty && active) {
+      if (changed && text.isNotEmpty) {
         try {
           final html = rich ? (item?['html']) : null;
           await client.command({
