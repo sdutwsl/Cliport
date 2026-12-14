@@ -139,6 +139,10 @@ async fn pairing_sync_reconnect_and_revocation() -> Result<()> {
     assert_eq!(a.request(SendFile { path }).await?["delivered"], 1);
     let saved = b.request(Read).await?;
     assert_eq!(std::fs::read(saved["file"].as_str().unwrap())?, bytes);
+    let inbox = b.request(Inbox).await?;
+    assert_eq!(inbox[0]["name"], "transfer.bin");
+    assert_eq!(inbox[0]["size"], bytes.len());
+    assert_eq!(inbox[0]["path"], saved["file"]);
 
     let id = b.id();
     b.request(Pause { paused: true }).await?;
@@ -241,6 +245,66 @@ async fn mesh_orders_independent_edits_without_leaking_to_unpaired_peers() -> Re
         assert_eq!(winner, c.request(Read).await?);
         assert!(winner["text"].as_str().unwrap().ends_with(&n.to_string()));
     }
+    tokio::join!(a.close(), b.close(), c.close());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rich_clipboard_is_opt_in_on_text_only_peers() -> Result<()> {
+    use base64::{Engine as _, prelude::BASE64_STANDARD};
+    let tmp = tempfile::tempdir()?;
+    let start = |name: &str, text_only: bool| {
+        Engine::start(Config {
+            name: name.into(),
+            dir: tmp.path().join(name),
+            mdns: false,
+            text_only,
+            ..Config::default()
+        })
+    };
+    let a = start("sender", false).await?;
+    let b = start("rich", false).await?;
+    let c = start("text", true).await?;
+    pair(&a, &b).await?;
+    pair(&a, &c).await?;
+    let html = || SendHtml {
+        text: "example".into(),
+        html: "<i>example</i>".into(),
+    };
+    assert!(c.request(html()).await.is_err());
+    assert_eq!(a.request(html()).await?["delivered"], 2);
+    assert_eq!(b.request(Read).await?["html"], "<i>example</i>");
+    assert_eq!(c.request(Read).await?["text"], "example");
+    assert!(c.request(Read).await?["html"].is_null());
+    let image =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/flutter/assets/mark.png");
+    assert_eq!(
+        a.request(SendImage {
+            path: image.clone()
+        })
+        .await?["delivered"],
+        1
+    );
+    assert_eq!(b.request(Read).await?["mime"], "image/png");
+    let revision = b.request(Status).await?["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reply = b
+        .request(ReadImage {
+            revision: revision.clone(),
+        })
+        .await?;
+    assert_eq!(
+        BASE64_STANDARD.decode(reply.as_str().unwrap())?,
+        std::fs::read(image)?
+    );
+    assert_eq!(c.request(Read).await?["text"], "example");
+    a.request(Send {
+        text: "newer".into(),
+    })
+    .await?;
+    assert!(b.request(ReadImage { revision }).await.is_err());
     tokio::join!(a.close(), b.close(), c.close());
     Ok(())
 }

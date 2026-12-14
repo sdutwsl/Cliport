@@ -9,6 +9,7 @@ publish.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 prost.workspace = true
+png = "0.18"
 
 [build-dependencies]
 prost-build = "0.14"

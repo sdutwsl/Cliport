@@ -7,7 +7,8 @@ mod store;
 mod transfer;
 
 use anyhow::{Context, Result, ensure};
-use cliport_protocol::{ALPN, Clip, MAX_CLOCK};
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+use cliport_protocol::{ALPN, Clip, HTML, Item, MAX_CLOCK, MAX_IMAGE, PNG, TEXT};
 use iroh::{
     Endpoint, EndpointId, RelayMap, RelayMode, RelayUrl,
     endpoint::{Connection, presets},
@@ -80,9 +81,20 @@ pub enum Request {
     Send {
         text: String,
     },
+    SendHtml {
+        text: String,
+        html: String,
+    },
+    SendImage {
+        path: PathBuf,
+    },
     SendFile {
         path: PathBuf,
     },
+    ReadImage {
+        revision: String,
+    },
+    Inbox,
     Read,
     History,
     ClearHistory,
@@ -184,6 +196,14 @@ impl Engine {
             .map(str::parse::<RelayUrl>)
             .transpose()?;
         if let Some(url) = &relay {
+            ensure!(
+                url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.path() == "/",
+                "relay URL must be an origin without credentials, path, query or fragment"
+            );
             ensure!(
                 url.scheme() == "https"
                     || (url.scheme() == "http"
@@ -366,6 +386,54 @@ impl Engine {
                 let delivered = self.publish(Content::Clip(Clip::text(text)), true).await?;
                 return Ok(json!({"delivered": delivered}));
             }
+            Request::SendHtml { text, html } => {
+                let clip = Clip {
+                    items: vec![Item::new(HTML, html), Item::new(TEXT, text)],
+                };
+                let delivered = self.publish(Content::Clip(clip), true).await?;
+                return Ok(json!({"delivered": delivered}));
+            }
+            Request::SendImage { path } => {
+                use tokio::io::AsyncReadExt;
+                ensure!(
+                    !self.0.config.text_only && !self.paused(),
+                    "images disabled"
+                );
+                let meta = tokio::fs::symlink_metadata(&path).await?;
+                ensure!(
+                    meta.is_file() && meta.len() <= MAX_IMAGE as u64,
+                    "expected a PNG up to 12 MiB"
+                );
+                let mut data = Vec::with_capacity(meta.len() as usize);
+                tokio::fs::File::open(path)
+                    .await?
+                    .take(MAX_IMAGE as u64 + 1)
+                    .read_to_end(&mut data)
+                    .await?;
+                let clip = Clip {
+                    items: vec![Item::new(PNG, data)],
+                };
+                let delivered = self.publish(Content::Clip(clip), true).await?;
+                return Ok(json!({"delivered": delivered}));
+            }
+            Request::ReadImage { revision } => {
+                // An explicit request keeps binary content out of the regular status poll.
+                let latest = self.state().latest.clone().context("no image")?;
+                ensure!(
+                    revision == format!("{}/{}", latest.origin, latest.clock),
+                    "image superseded"
+                );
+                let Content::Clip(clip) = &latest.content else {
+                    anyhow::bail!("expected image")
+                };
+                return Ok(Value::String(
+                    BASE64_STANDARD.encode(clip.get(PNG).context("expected PNG")?),
+                ));
+            }
+            Request::Inbox => {
+                let dir = self.0.config.dir.join("inbox");
+                return tokio::task::spawn_blocking(move || transfer::inbox(&dir)).await?;
+            }
             Request::SendFile { path } => {
                 let delivered = self.publish(Content::File(path), false).await?;
                 return Ok(json!({"delivered": delivered}));
@@ -378,7 +446,8 @@ impl Engine {
                         clock,
                         content: Content::Clip(clip),
                     }) => {
-                        json!({"origin":origin, "clock":clock, "text":clip.plain(), "mime":clip.items[0].mime})
+                        json!({"origin":origin, "clock":clock, "text":clip.plain(),
+                        "html":clip.get(HTML).and_then(|data| std::str::from_utf8(data).ok()), "mime":clip.items[0].mime})
                     }
                     Some(Change {
                         origin,

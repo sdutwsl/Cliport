@@ -75,10 +75,25 @@ impl Clip {
                     std::str::from_utf8(data)?;
                 }
                 PNG => {
-                    ensure!(
-                        data.len() <= MAX_IMAGE && data.starts_with(b"\x89PNG\r\n\x1a\n"),
-                        "invalid PNG"
+                    ensure!(data.len() <= MAX_IMAGE, "PNG too large");
+                    // Decode one scanline at a time before acknowledging an image.
+                    let decoder = png::Decoder::new_with_limits(
+                        std::io::Cursor::new(data),
+                        png::Limits {
+                            bytes: 16 * 1024 * 1024,
+                        },
                     );
+                    let mut reader = decoder.read_info()?;
+                    let info = reader.info();
+                    ensure!(
+                        info.width <= 8192
+                            && info.height <= 8192
+                            && u64::from(info.width) * u64::from(info.height) <= 16 * 1024 * 1024
+                            && info.animation_control.is_none(),
+                        "expected a still PNG up to 16 megapixels"
+                    );
+                    while reader.next_row()?.is_some() {}
+                    reader.finish()?;
                 }
                 _ => anyhow::bail!("unsupported MIME type"),
             }
@@ -175,6 +190,26 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn check_png_pixels_and_truncation() {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = png::Encoder::new(&mut bytes, 1, 1).write_header().unwrap();
+            writer.write_image_data(&[42]).unwrap();
+        }
+        let clip = |bytes: &[u8]| Clip {
+            items: vec![Item::new(PNG, bytes)],
+        };
+        clip(&bytes).validate().unwrap();
+        assert!(clip(&bytes[..8]).validate().is_err());
+        assert!(clip(&bytes[..bytes.len() - 16]).validate().is_err());
+        let mut enormous = Vec::new();
+        let _ = png::Encoder::new(&mut enormous, 8192, 8192)
+            .write_header()
+            .unwrap();
+        assert!(clip(&enormous).validate().is_err());
     }
 
     #[test]

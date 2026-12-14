@@ -11,7 +11,8 @@ use tokio::{
     time::timeout,
 };
 
-const MAX_JSON: usize = 8 * 1024 * 1024;
+// Allow a 12 MiB PNG plus base64 and the JSON envelope in a response.
+const MAX_JSON: usize = 17 * 1024 * 1024;
 const AUTH: Duration = Duration::from_secs(3);
 const RESPONSE: Duration = Duration::from_secs(330);
 

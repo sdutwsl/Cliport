@@ -128,6 +128,44 @@ async fn stage(rx: &mut RecvStream, dir: &Path, info: &FileOffer) -> Result<temp
     Ok(path)
 }
 
+pub(super) fn inbox(dir: &Path) -> Result<serde_json::Value> {
+    use serde_json::json;
+    if !dir.try_exists()? {
+        return Ok(json!([]));
+    }
+    let mut files = Vec::new();
+    for item in std::fs::read_dir(dir)? {
+        let item = item?;
+        if !item.file_type()?.is_file() {
+            continue;
+        }
+        let name = item.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let mut parts = name.splitn(3, '-');
+        let (Some(prefix), Some(clock), Some(display)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if prefix.len() != 12
+            || !prefix.bytes().all(|b| b.is_ascii_hexdigit())
+            || clock.parse::<u64>().is_err()
+        {
+            continue;
+        }
+        let meta = item.metadata()?;
+        files.push((
+            meta.modified().ok(),
+            json!({"name":display,"path":item.path(),"size":meta.len(),"sender":prefix}),
+        ));
+    }
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    Ok(serde_json::Value::Array(
+        files.into_iter().take(100).map(|entry| entry.1).collect(),
+    ))
+}
+
 impl Engine {
     /// Send directly to each connected, trusted peer. Received events are never forwarded.
     pub async fn publish(&self, content: Content, apply: bool) -> Result<usize> {
@@ -144,11 +182,16 @@ impl Engine {
         ensure!(!self.paused(), "paused");
         let (body, source) = match &content {
             Content::Clip(clip) => {
+                ensure!(
+                    !self.0.config.text_only || (clip.items.len() == 1 && clip.plain().is_some()),
+                    "text-only mode"
+                );
                 clip.validate()?;
                 ensure!(!clip.sensitive(), "sensitive content filtered");
                 (Body::Clip(clip.clone()), None)
             }
             Content::File(path) => {
+                ensure!(!self.0.config.text_only, "text-only mode");
                 let (file, source) = offer(path).await?;
                 (Body::File(file), Some(source))
             }
@@ -289,7 +332,10 @@ impl Engine {
                 Content::Clip(clip)
             }
             Body::File(info) => {
-                ensure!(self.0.config.receive_files, "file reception disabled");
+                ensure!(
+                    !self.0.config.text_only && self.0.config.receive_files,
+                    "file reception disabled"
+                );
                 let dir = self.0.config.dir.join("inbox");
                 staged = Some(stage(&mut rx, &dir, &info).await?);
                 // No traversal, executable permissions, automatic opening or replacement.

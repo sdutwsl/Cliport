@@ -39,7 +39,7 @@ enum Command {
         #[arg(long)]
         history: bool,
         /// Accept files in the profile inbox.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "text_only")]
         receive_files: bool,
         /// Automatically share a single file copied in the file manager.
         #[arg(long, conflicts_with = "text_only")]
@@ -69,6 +69,12 @@ enum Command {
     Resume,
     /// Read text from stdin, copy locally and send to connected peers.
     Send,
+    /// Copy a PNG and send it to the image clipboard on connected peers.
+    SendImage {
+        path: PathBuf,
+    },
+    /// List the 100 most recent verified files in the private inbox.
+    Inbox,
     /// Stream a single file to connected peers who opted in.
     SendFile {
         path: PathBuf,
@@ -155,6 +161,10 @@ async fn main() -> Result<()> {
         Command::Resume => Request::Pause { paused: false },
         Command::Send => Request::Send {
             text: input(cliport_protocol::MAX_TEXT)?,
+        },
+        Command::Inbox => Request::Inbox,
+        Command::SendImage { path } => Request::SendImage {
+            path: std::path::absolute(path)?,
         },
         Command::SendFile { path } => Request::SendFile {
             path: std::path::absolute(path)?,
