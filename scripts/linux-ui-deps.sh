@@ -3,7 +3,12 @@
 set -euo pipefail
 root="${RUNNER_TEMP:?}/cliport-deps"
 mkdir -p "$root"/{debs/partial,lists/partial}
-opts=(-o "Dir::Cache::archives=$root/debs" -o "Dir::State::lists=$root/lists" -o Debug::NoLocking=1 -o 'APT::Get::List-Cleanup=0')
+# Use only Ubuntu's signed archive. Other runner repositories may be offline.
+sources=/etc/apt/sources.list.d/ubuntu.sources
+if [[ ! -r "$sources" ]]; then sources=/etc/apt/sources.list; fi
+opts=(-o "Dir::Cache::archives=$root/debs" -o "Dir::State::lists=$root/lists"
+      -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+      -o Debug::NoLocking=1 -o APT::Get::List-Cleanup=0 -o Acquire::Retries=3)
 apt-get "${opts[@]}" update
 apt-get "${opts[@]}" -y --download-only --no-install-recommends install libayatana-appindicator3-dev libgtk-3-dev
 for file in "$root"/debs/*.deb; do
@@ -13,13 +18,16 @@ done
 find "$root/usr" -name '*.pc' -exec sed -i "s|/usr|$root/usr|g" {} +
 lib="$root/usr/lib/x86_64-linux-gnu"
 export PKG_CONFIG_PATH="$lib/pkgconfig:$root/usr/share/pkgconfig"
-echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
-for flag in $(pkg-config --cflags-only-I gtk+-3.0 ayatana-appindicator3-0.1); do
+flags=$(pkg-config --cflags-only-I gtk+-3.0 ayatana-appindicator3-0.1)
+for flag in $flags; do
   if ! test -d "${flag#-I}"; then
     echo "Missing include directory $flag" >&2
     exit 1
   fi
 done
-echo "LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
-echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
-echo "CPATH=$root/usr/include:$root/usr/include/x86_64-linux-gnu" >> "$GITHUB_ENV"
+{
+  echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH"
+  echo "LIBRARY_PATH=$lib"
+  echo "LD_LIBRARY_PATH=$lib"
+  echo "CPATH=$root/usr/include:$root/usr/include/x86_64-linux-gnu"
+} >> "$GITHUB_ENV"
