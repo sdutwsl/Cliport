@@ -34,6 +34,7 @@ class NativeClient implements Client {
     'receive_files': false,
     'share_files': false,
     'foreground': false,
+    'headless': false,
   };
 
   File get prefs => File(path.join(_home.path, 'preferences.json'));
@@ -88,6 +89,7 @@ class NativeClient implements Client {
       options['name'] as String,
       if (options['mdns'] == false) '--no-mdns',
       if (options['history'] == true) '--history',
+      if (options['headless'] == true) '--headless',
       if (options['text_only'] == true) '--text-only',
       if (options['receive_files'] == true && options['text_only'] != true)
         '--receive-files',
@@ -130,6 +132,7 @@ class NativeClient implements Client {
   Future<void> configure(Json options) async {
     final previous = this.options;
     final next = Json.of(options);
+    if (Platform.isLinux && next['headless'] == true) next['text_only'] = true;
     if (next['text_only'] == true) {
       next['share_files'] = false;
       next['receive_files'] = false;

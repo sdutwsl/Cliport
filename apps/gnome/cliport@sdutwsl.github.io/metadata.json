@@ -1,0 +1,9 @@
+{
+  "uuid": "cliport@sdutwsl.github.io",
+  "name": "Cliport",
+  "description": "Send new text between the GNOME clipboard and your paired devices. Requires the Cliport daemon in headless text-only mode.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "session-modes": ["user"],
+  "url": "https://github.com/sdutwsl/Cliport",
+  "version": 1
+}

@@ -17,6 +17,7 @@ FRB = b"frb_pde_ffi_dispatcher_primary"
 PACKAGES = {
     "cliport-linux": ("cliport-linux-x86_64.tar.gz", None, {
         "cliport/cliport", "cliport/cliport-daemon", "cliport/lib/libapp.so",
+        "cliport/cliport@sdutwsl.github.io.shell-extension.zip",
         "cliport/lib/libflutter_linux_gtk.so", "cliport/data/flutter_assets/assets/mark.png",
     }),
     "cliport-windows": ("cliport-windows-x86_64.zip", None, {

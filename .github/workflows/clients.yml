@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', '.github/workflows/clients.yml']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -38,6 +38,8 @@ jobs:
           dart format --set-exit-if-changed lib/*.dart test
           flutter analyze --no-pub
           flutter test --no-pub
+      - name: Verify the Nix dependency lock against Flutter
+        run: dart --packages=apps/flutter/.dart_tool/package_config.json scripts/flutter-lock.dart | diff -u nix/pubspec.lock.json -
 
   desktop:
     strategy:
@@ -76,6 +78,9 @@ jobs:
             ninja -v -C apps/flutter/build/linux/x64/release
           fi
       - run: python3 scripts/package-desktop.py
+      - if: runner.os == 'Linux'
+        name: Launch the bundled GUI and daemon on a private display
+        run: python3 tests/bundle.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cliport-${{ matrix.platform }}

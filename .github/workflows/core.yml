@@ -62,4 +62,14 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - run: nix flake check --no-build
       - run: nix build --print-build-logs
-      - run: nix develop -c python3 tests/native.py --wayland --bin ./result/bin/cliport
+      - name: X11 to Wayland synchronization
+        run: nix develop -c python3 tests/native.py --wayland --bin ./result/bin/cliport
+      - name: Run the GNOME bridge under GJS without installing it
+        run: |
+          node --input-type=module --check < apps/gnome/cliport@sdutwsl.github.io/extension.js
+          nix build .#gnome --no-link
+          nix develop -c python3 tests/gnome.py --bin ./result/bin/cliport
+      - name: Build and launch the Nix desktop package
+        run: |
+          nix build .#gui --out-link result-gui
+          nix develop -c python3 tests/bundle.py --bundle ./result-gui/bin

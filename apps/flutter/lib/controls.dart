@@ -298,6 +298,7 @@ class _SettingsState extends State<Settings> {
       'receive_files',
       'text_only',
       'share_files',
+      'headless',
       'mdns',
     ])
       if (widget.state.containsKey(k)) k: widget.state[k],
@@ -378,8 +379,16 @@ class _SettingsState extends State<Settings> {
             children: [
               const Text('内容与隐私', style: sectionStyle),
               const SizedBox(height: 8),
-              toggle('text_only', '仅同步文本', '关闭后可同步 PNG 图片、HTML 和文件。'),
-              if (options['text_only'] != true) ...[
+              if (Platform.isLinux)
+                toggle(
+                  'headless',
+                  '使用 GNOME Shell 扩展',
+                  '需要单独启用 Cliport 扩展。此模式只同步纯文本。',
+                ),
+              if (!Platform.isLinux || options['headless'] != true)
+                toggle('text_only', '仅同步文本', '关闭后可同步 PNG 图片、HTML 和文件。'),
+              if (options['text_only'] != true &&
+                  (!Platform.isLinux || options['headless'] != true)) ...[
                 if (desktop)
                   toggle('share_files', '复制文件时自动发送', '仅发送单个普通文件。请注意敏感文件。'),
                 toggle('receive_files', '允许接收文件', '文件会保存在本机收件箱。请仅与可信设备配对。'),

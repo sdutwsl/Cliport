@@ -30,6 +30,8 @@ elif system == "Linux":
     app = next((base / "linux").glob("*/release/bundle"))
     assert (app / "cliport").exists()
     shutil.copy2(release / "cliport", app / "cliport-daemon")
+    extension = Path("apps/gnome/cliport@sdutwsl.github.io")
+    shutil.make_archive(str(app / f"{extension.name}.shell-extension"), "zip", extension)
     with tarfile.open(dist / (name + ".tar.gz"), "w:gz") as archive:
         archive.add(app, arcname="cliport")
 else:

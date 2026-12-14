@@ -24,6 +24,9 @@
             cargoTestFlags = [ "-p" "cliport-protocol" "-p" "cliport-desktop" ];
             meta.mainProgram = "cliport";
           };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          gui = import ./nix/gui.nix { inherit pkgs; cliport = self.packages.${system}.default; };
+          gnome = import ./nix/gnome.nix { inherit pkgs; cliport = self.packages.${system}.default; };
         });
       devShells = each (system:
         let
@@ -32,7 +35,7 @@
         in {
           default = pkgs.mkShell {
             packages = tools ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
-              xorg-server xclip wl-clipboard sway-unwrapped
+              xorg-server xclip wl-clipboard sway-unwrapped gjs
             ]);
           };
           ui = pkgs.mkShell {
