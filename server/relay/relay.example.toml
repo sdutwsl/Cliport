@@ -1,0 +1,15 @@
+# Replace relay.example.org and the certificate paths. Empty allowlist denies all.
+enable_relay = true
+enable_metrics = false
+enable_quic_addr_discovery = true
+http_bind_addr = "127.0.0.1:8080"
+relay_urls = ["https://relay.example.org:8443/"]
+access.allowlist = []
+
+[tls]
+hostname = "relay.example.org"
+https_bind_addr = "0.0.0.0:8443"
+quic_bind_addr = "0.0.0.0:7842"
+cert_mode = "Manual"
+manual_cert_path = "certs/fullchain.pem"
+manual_key_path = "certs/privkey.pem"

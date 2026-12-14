@@ -35,6 +35,7 @@ pub struct Config {
     pub relay: Option<String>,
     pub history: bool,
     pub receive_files: bool,
+    pub share_files: bool,
     pub text_only: bool,
 }
 
@@ -49,6 +50,7 @@ impl Default for Config {
             relay: None,
             history: false,
             receive_files: false,
+            share_files: false,
             text_only: false,
         }
     }
@@ -293,6 +295,8 @@ impl Engine {
             "id": self.id(), "name":self.0.config.name, "platform": self.0.config.platform,
             "port": self.port(), "addresses": self.0.endpoint.addr().ip_addrs().collect::<Vec<_>>(),
             "mdns":state.mdns, "relay":self.0.config.relay, "paused":state.paused,
+            "relay_connected": self.0.endpoint.addr().relay_urls().next().is_some(),
+            "share_files":self.0.config.share_files,"text_only":self.0.config.text_only,
             "history":self.0.config.history, "receive_files":self.0.config.receive_files,
             "discovered":discovered, "trusted":trusted, "pending":pending, "sent":state.sent,
             "received":state.received, "warning":state.warning,

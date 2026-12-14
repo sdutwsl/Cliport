@@ -1,0 +1,27 @@
+name: Private relay
+on:
+  push:
+    branches: [main]
+    paths: ['crates/**', 'apps/cli/**', 'Cargo.*', 'server/relay/**', 'tests/relay.py', '.github/workflows/relay.yml']
+  pull_request:
+    paths: ['crates/**', 'apps/cli/**', 'Cargo.*', 'server/relay/**', 'tests/relay.py', '.github/workflows/relay.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native
+      - run: cargo build --locked -p cliport
+      - run: server/relay/build.sh --debug
+      - name: Test TLS configuration, key-only pairing and bidirectional transfer
+        run: python3 tests/relay.py --relay target/relay/bin/iroh-relay

@@ -132,6 +132,7 @@ async fn main() -> Result<()> {
                 relay,
                 history,
                 receive_files,
+                share_files,
                 text_only,
                 ..Config::default()
             })

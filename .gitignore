@@ -26,3 +26,7 @@
 *.app.zip
 **/.cxx/
 /dist/
+/server/relay/certs/
+/server/relay/relay.toml
+*.pem
+**/__pycache__/
