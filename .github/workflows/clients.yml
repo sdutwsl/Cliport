@@ -26,8 +26,13 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Check formatting, analyze and run mobile and desktop widget tests
+      - uses: ./.github/actions/native
+      - run: cargo build --locked -p cliport-ffi -p cliport
+      - name: Analyze and run widget and native bridge tests
         working-directory: apps/flutter
+        env:
+          CLIPORT_BIN: ${{ github.workspace }}/target/debug/cliport
+          CLIPORT_FFI: ${{ github.workspace }}/target/debug/libcliport_ffi.so
         run: |
           flutter pub get --enforce-lockfile
           dart format --set-exit-if-changed lib/*.dart test

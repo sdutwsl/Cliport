@@ -11,7 +11,8 @@ dist = Path("dist")
 dist.mkdir(exist_ok=True)
 arch = platform.machine().lower().replace("amd64", "x86_64").replace("aarch64", "arm64")
 system = platform.system()
-name = f"cliport-{system.lower()}-{arch}"
+platform_id = "macos" if system == "Darwin" else system.lower()
+name = f"cliport-{platform_id}-{arch}"
 
 if system == "Windows":
     app = base / "windows/x64/runner/Release"
