@@ -1,23 +1,12 @@
 """Pair using a relay and a public key only. No LAN discovery or public services."""
 from contextlib import ExitStack
 import argparse
-import json
 from pathlib import Path
 import socket
 import ssl
 import subprocess as sp
 import tempfile
-import time
-
-
-def wait(fn):
-    deadline = time.monotonic() + 22
-    while time.monotonic() < deadline:
-        value = fn()
-        if value:
-            return value
-        time.sleep(.15)
-    raise TimeoutError(fn)
+from peers import Peer, wait
 
 
 def start(stack, *args):
@@ -28,20 +17,6 @@ def start(stack, *args):
         proc.wait(timeout=5)
     stack.callback(stop)
     return proc
-
-
-class Peer:
-    def __init__(self, stack, root, binary, name, url):
-        directory = root / name
-        self.cmd = (binary, "--data-dir", str(directory))
-        self.daemon = start(stack, *self.cmd, "daemon", "--headless", "--no-mdns",
-                            "--name", name, "--relay", url)
-        wait(lambda: (directory / "control").exists())
-        self.id = self("status")["id"]
-
-    def __call__(self, *args, text=None):
-        assert self.daemon.poll() is None
-        return json.loads(sp.check_output([*self.cmd, *args], timeout=20, input=text, text=True))
 
 
 def check_tls(stack, root, binary):
@@ -99,24 +74,18 @@ def run(stack, root, args):
         with socket.socket() as probe:
             return probe.connect_ex(("127.0.0.1", port)) == 0
     wait(listening)
-    a = Peer(stack, root, args.bin, "a", url)
-    b = Peer(stack, root, args.bin, "b", url)
+    a = Peer(stack, root, args.bin, "a", "--relay", url)
+    b = Peer(stack, root, args.bin, "b", "--relay", url)
     for peer in [a, b]:
-        wait(lambda: peer("status")["relay_connected"])
+        wait(lambda: peer("status")["relay_connected"], seconds=22)
         assert not peer("status")["mdns"]
-    a("pair", b.id)
-    pin = wait(lambda: a("status")["pending"])[0]["code"]
-    assert pin == wait(lambda: b("status")["pending"])[0]["code"]
-    a("approve", b.id, pin)
-    b("approve", a.id, pin)
-    wait(lambda: a("status")["trusted"] and a("status")["trusted"][0]["online"])
+    a.pair(b, via_relay=True)
     assert a("send", text="via relay")["delivered"] == 1
     assert b("read")["text"] == "via relay"
     assert b("send", text="return trip")["delivered"] == 1
     assert a("read")["text"] == "return trip"
     for peer in [a, b]:
-        peer("stop")
-        assert peer.daemon.wait(timeout=8) == 0
+        peer.stop()
     print("Key-only pairing and bidirectional sync with a private loopback relay passed")
 
 

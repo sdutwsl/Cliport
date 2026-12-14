@@ -1,8 +1,10 @@
 """Check the six packages from a single workflow run, then generate SHA256SUMS."""
 import argparse
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 import plistlib
+import struct
 from tarfile import open as open_tar
 from zipfile import ZipFile
 
@@ -53,6 +55,43 @@ def check_members(names, required):
     require(not missing, f"missing files: {sorted(missing)}")
 
 
+def verify_elf(data, name, machine, android=False):
+    require(data[:6] == b"\x7fELF\x02\x01" and int.from_bytes(data[18:20], "little") == machine,
+            f"wrong ELF architecture: {name}")
+    if android:
+        # All PT_LOAD segments must work on Android's 16 KiB page-size devices.
+        start, = struct.unpack_from("<Q", data, 32)
+        stride, count = struct.unpack_from("<HH", data, 54)
+        require(stride >= 56 and start + stride * count <= len(data), "invalid ELF header table")
+        loads = [start + i * stride for i in range(count)
+                 if struct.unpack_from("<I", data, start + i * stride)[0] == 1]
+        require(loads and all(struct.unpack_from("<Q", data, pos + 48)[0] >= 16384 for pos in loads),
+                f"ELF load segment not aligned for 16 KiB pages: {name}")
+
+
+def verify_apple(package, name):
+    require((package.getinfo(name).external_attr >> 16) & 0o111, f"missing executable bit: {name}")
+    with package.open(name) as binary:
+        header = binary.read(4096)
+    # The Flutter macOS application can be universal. Its daemon is ARM64.
+    if header.startswith(b"\xca\xfe\xba\xbe"):
+        count, = struct.unpack_from(">I", header, 4)
+        require(0 < count <= 32, f"invalid Mach-O header: {name}")
+        cpus = [struct.unpack_from(">I", header, 8 + 20 * i)[0] for i in range(count)]
+    else:
+        require(header.startswith(b"\xcf\xfa\xed\xfe"), f"expected 64-bit Mach-O: {name}")
+        cpus = [struct.unpack_from("<I", header, 4)[0]]
+    require(0x0100000C in cpus, f"missing Apple ARM64 binary: {name}")
+
+
+def verify_windows(package, name):
+    with package.open(name) as binary:
+        header = binary.read(4096)
+    offset, = struct.unpack_from("<I", header, 60)
+    require(header.startswith(b"MZ") and header[offset:offset+6] == b"PE\0\0\x64\x86",
+            f"expected x86-64 PE binary: {name}")
+
+
 def verify(artifact, path, required):
     if artifact == "cliport-linux":
         with open_tar(path, "r:gz") as package:
@@ -62,21 +101,41 @@ def verify(artifact, path, required):
                 require(item.isfile() and item.size > 0, f"empty or missing file: {name}")
                 if name in ("cliport/cliport", "cliport/cliport-daemon"):
                     require(item.mode & 0o111, f"missing executable bit: {name}")
+                    verify_elf(package.extractfile(item).read(64), name, 62)
+                if name.endswith(".shell-extension.zip"):
+                    with ZipFile(BytesIO(package.extractfile(item).read())) as extension:
+                        check_members(extension.namelist(), {"metadata.json", "extension.js", "sync.js"})
+                        require(extension.testzip() is None, "invalid GNOME extension")
         return
     with ZipFile(path) as package:
         check_members(package.namelist(), required)
         require(package.testzip() is None, f"failed CRC check: {path.name}")
         for name in required:
             require(package.getinfo(name).file_size > 0, f"empty file: {name}")
-        if artifact == "cliport-ios-unsigned":
+        if artifact == "cliport-windows":
+            for binary in ["cliport.exe", "cliport-daemon.exe", "flutter_windows.dll"]:
+                verify_windows(package, binary)
+        elif artifact == "cliport-macos":
+            for binary in ["cliport", "cliport-daemon"]:
+                verify_apple(package, MAC + "MacOS/" + binary)
+        elif artifact == "cliport-ios-unsigned":
+            for binary in [IOS + "Runner", SHARE + "CliportShare"]:
+                verify_apple(package, binary)
             info = plistlib.loads(package.read(SHARE + "Info.plist"))
             require(info["CFBundleExecutable"] == "CliportShare", "incorrect iOS extension")
             require(FRB in package.read(IOS + "Runner"), "missing iOS bridge")
         elif artifact == "cliport-android-arm64-preview":
+            for name in package.namelist():
+                if name.startswith("lib/") and name.endswith(".so"):
+                    require(name.startswith(LIB), f"unmatched Android ABI: {name}")
+                    verify_elf(package.read(name), name, 183, android=True)
             native = package.read(LIB + "libcliport_ffi.so")
             require(FRB in native and b"Java_dev_sdutwsl_cliport_KeyboardBridge_invoke" in native,
                     "missing Android bridge or keyboard native function")
         elif artifact == "cliport-harmonyos-arm64-unsigned":
+            for name in required:
+                if name.endswith(".so"):
+                    verify_elf(package.read(name), name, 183)
             native = package.read(HAP + "libcliport_ffi.so")
             require(b"cliport_invoke" in native and b"cliport_free" in native, "missing OHOS bridge")
 

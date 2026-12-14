@@ -1,5 +1,6 @@
 """Bundle the Flutter window with its separately executable Cliport daemon."""
 from pathlib import Path
+import os
 import platform
 import shutil
 import subprocess
@@ -36,3 +37,9 @@ elif system == "Linux":
         archive.add(app, arcname="cliport")
 else:
     raise SystemExit("Unsupported desktop")
+
+if "GITHUB_OUTPUT" in os.environ:
+    folder = app / "Contents/MacOS" if system == "Darwin" else app
+    daemon = folder / ("cliport-daemon.exe" if system == "Windows" else "cliport-daemon")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"daemon={daemon.as_posix()}", file=output)

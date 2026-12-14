@@ -7,7 +7,12 @@ if [[ -z "$ndk" ]]; then
 fi
 export ANDROID_NDK_HOME="$ndk"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
-cargo ndk -t arm64-v8a --platform 24 -o apps/flutter/android/app/src/main/jniLibs build --locked --release -p cliport-ffi
+cargo ndk -t arm64-v8a --platform 24 build --locked --release -p cliport-ffi
+# The CLI and relay dependencies can also emit cdylibs. They are statically
+# linked into our FFI module and are not separate runtime dependencies.
+libs=apps/flutter/android/app/src/main/jniLibs/arm64-v8a
+mkdir -p "$libs"
+cp "${CARGO_TARGET_DIR:-target}/aarch64-linux-android/release/libcliport_ffi.so" "$libs/"
 cd apps/flutter
 flutter pub get --enforce-lockfile
 # Hosted runners occasionally hit Maven Central's download rate limit.
@@ -21,4 +26,13 @@ for delay in 0 25 75 180; do
     exit 1
   fi
 done
-unzip -l build/app/outputs/flutter-apk/app-release.apk | grep 'lib/arm64-v8a/libcliport_ffi.so'
+apk=build/app/outputs/flutter-apk/app-release.apk
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_HOME}}"
+tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | sort -V | tail -1)
+"$tools/apksigner" verify --verbose "$apk"
+"$tools/zipalign" -c -P 16 4 "$apk"
+unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcliport_ffi.so'
+if unzip -Z1 "$apk" | grep '^lib/' | grep -v '^lib/arm64-v8a/'; then
+  echo "Unexpected ABI without a matching core" >&2
+  exit 1
+fi

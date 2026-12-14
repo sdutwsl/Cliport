@@ -2,9 +2,9 @@ name: Private relay
 on:
   push:
     branches: [main]
-    paths: ['crates/**', 'apps/cli/**', 'Cargo.*', 'server/relay/**', 'tests/relay.py', '.github/workflows/relay.yml']
+    paths: ['crates/**', 'apps/cli/**', 'Cargo.*', 'server/relay/**', 'tests/relay.py', 'tests/peers.py', 'tests/native.py', '.github/workflows/relay.yml']
   pull_request:
-    paths: ['crates/**', 'apps/cli/**', 'Cargo.*', 'server/relay/**', 'tests/relay.py', '.github/workflows/relay.yml']
+    paths: ['crates/**', 'apps/cli/**', 'Cargo.*', 'server/relay/**', 'tests/relay.py', 'tests/peers.py', 'tests/native.py', '.github/workflows/relay.yml']
   workflow_dispatch:
 
 permissions:

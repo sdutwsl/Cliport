@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/peers.py', 'tests/native.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -78,6 +78,12 @@ jobs:
             ninja -v -C apps/flutter/build/linux/x64/release
           fi
       - run: python3 scripts/package-desktop.py
+        id: package
+      - name: Test the packaged daemon with two isolated profiles
+        env:
+          DAEMON: ${{ steps.package.outputs.daemon }}
+        shell: bash
+        run: python3 tests/peers.py --bin "$DAEMON"
       - if: runner.os == 'Linux'
         name: Launch the bundled GUI and daemon on a private display
         run: python3 tests/bundle.py
