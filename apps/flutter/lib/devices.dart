@@ -260,7 +260,13 @@ extension _Devices on _DashboardState {
                 ),
                 if (trusted) ...[
                   Text(
-                    p['online'] == true ? '在线' : '离线',
+                    p['online'] != true
+                        ? '离线'
+                        : switch (p['path']) {
+                            'direct' => '直连',
+                            'relay' => '中继',
+                            _ => '在线',
+                          },
                     style: TextStyle(color: p['online'] == true ? teal : muted),
                   ),
                   IconButton(

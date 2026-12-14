@@ -38,6 +38,7 @@ pub struct Config {
     pub receive_files: bool,
     pub share_files: bool,
     pub text_only: bool,
+    pub headless: bool,
 }
 
 impl Default for Config {
@@ -53,6 +54,7 @@ impl Default for Config {
             receive_files: false,
             share_files: false,
             text_only: false,
+            headless: false,
         }
     }
 }
@@ -216,7 +218,14 @@ impl Engine {
             Some(url) => RelayMode::Custom(RelayMap::from_iter([url.clone()])),
         };
         // Minimal deliberately omits public DNS publishing and discovery.
+        let report = if relay.is_none() {
+            iroh::endpoint::NetReportConfig::minimal()
+        } else {
+            iroh::endpoint::NetReportConfig::default()
+        };
         let endpoint = Endpoint::builder(presets::Minimal)
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .net_report_config(report)
             .secret_key(secret)
             .alpns(vec![ALPN.to_vec()])
             .relay_mode(mode)
@@ -283,6 +292,14 @@ impl Engine {
     pub fn port(&self) -> u16 {
         self.0.port
     }
+    fn port6(&self) -> Option<u16> {
+        self.0
+            .endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv6)
+            .map(|addr| addr.port())
+    }
     pub fn subscribe(&self) -> watch::Receiver<Option<Arc<Change>>> {
         self.0.changed.subscribe()
     }
@@ -315,9 +332,23 @@ impl Engine {
                 })
             })
             .collect();
-        let trusted: Vec<_> = state.trusted.values().map(|p| json!({
-            "id":p.id, "name":p.name, "platform":p.platform, "address":p.address, "online":state.online.contains_key(&p.id),
-        })).collect();
+        let trusted: Vec<_> = state
+            .trusted
+            .values()
+            .map(|p| {
+                let conn = state.online.get(&p.id);
+                let path = conn.and_then(|c| {
+                    c.paths()
+                        .iter()
+                        .find(|p| p.is_selected())
+                        .map(|p| if p.is_relay() { "relay" } else { "direct" })
+                });
+                json!({
+                    "id":p.id, "name":p.name, "platform":p.platform, "address":p.address,
+                    "online":conn.is_some(), "path":path,
+                })
+            })
+            .collect();
         let discovered: Vec<_> = state
             .found
             .values()
@@ -325,7 +356,8 @@ impl Engine {
             .collect();
         json!({
             "id": self.id(), "name":self.0.config.name, "platform": self.0.config.platform,
-            "port": self.port(), "addresses": self.0.endpoint.addr().ip_addrs().collect::<Vec<_>>(),
+            "port": self.port(), "port6":self.port6(), "headless":self.0.config.headless,
+            "addresses": self.0.endpoint.addr().ip_addrs().filter(|addr|self.0.relay.is_some() || local_ip(addr.ip())).collect::<Vec<_>>(),
             "mdns":state.mdns, "relay":self.0.config.relay, "paused":state.paused,
             "relay_connected": self.0.endpoint.addr().relay_urls().next().is_some(),
             "share_files":self.0.config.share_files,"text_only":self.0.config.text_only,

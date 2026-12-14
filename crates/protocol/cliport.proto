@@ -8,6 +8,7 @@ message Hello {
   uint32 port = 3;
   bool pair = 4;
   uint64 clock = 5;
+  uint32 port6 = 6;
 }
 
 message Decision { bool accepted = 1; }

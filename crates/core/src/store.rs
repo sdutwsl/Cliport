@@ -21,6 +21,9 @@ pub struct Peer {
     pub name: String,
     pub platform: String,
     pub address: Option<SocketAddr>,
+    // Only the selected LAN path is persisted. Discovery can supply alternatives.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<SocketAddr>,
 }
 
 #[derive(Serialize)]
@@ -121,6 +124,7 @@ impl Store {
                     name: r.get(1)?,
                     platform: r.get(2)?,
                     address: r.get::<_, Option<String>>(3)?.and_then(|s| s.parse().ok()),
+                    addresses: Vec::new(),
                 },
             ))
         })?;

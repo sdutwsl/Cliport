@@ -140,6 +140,7 @@ async fn main() -> Result<()> {
                 receive_files,
                 share_files,
                 text_only,
+                headless,
                 ..Config::default()
             })
             .await?;

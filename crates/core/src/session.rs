@@ -93,11 +93,26 @@ impl Engine {
             "already connected or pending"
         );
         ensure!(pair || s.trusted.contains_key(id), "untrusted");
-        let address = address
-            .or_else(|| s.found.get(id)?.address)
-            .or_else(|| s.trusted.get(id)?.address);
+        let candidates = match address {
+            Some(addr) => vec![addr],
+            None => {
+                let mut discovered = s
+                    .found
+                    .get(id)
+                    .map(|p| p.addresses.clone())
+                    .unwrap_or_default();
+                if let Some(addr) = s.trusted.get(id).and_then(|p| p.address)
+                    && local_ip(addr.ip())
+                    && !discovered.contains(&addr)
+                {
+                    discovered.push(addr);
+                }
+                discovered
+            }
+        };
+        let address = candidates.first().copied();
         let mut target = EndpointAddr::new(key);
-        if let Some(addr) = address {
+        for addr in candidates {
             ensure!(
                 addr.port() != 0 && (local_ip(addr.ip()) || self.0.relay.is_some()),
                 "expected a LAN address"
@@ -166,6 +181,7 @@ impl Engine {
             name: config.name.clone(),
             platform: config.platform.clone(),
             port: self.port().into(),
+            port6: self.port6().unwrap_or(0).into(),
             pair: outgoing == Some(true),
             clock: self.state().clock,
         };
@@ -183,6 +199,7 @@ impl Engine {
                 valid_label(&hello.name)
                     && valid_label(&hello.platform)
                     && (1..=65535).contains(&hello.port)
+                    && hello.port6 <= 65535
                     && plausible_clock(hello.clock),
                 "invalid hello"
             );
@@ -198,11 +215,33 @@ impl Engine {
             Ok::<_, anyhow::Error>((tx, rx, hello))
         })
         .await??;
+        let address = conn
+            .paths()
+            .iter()
+            .find(|p| p.is_selected())
+            .and_then(|path| {
+                if let iroh::TransportAddr::Ip(addr) = path.remote_addr() {
+                    Some(*addr)
+                } else {
+                    None
+                }
+            })
+            .or(addr)
+            .filter(|a| local_ip(a.ip()))
+            .map(|mut a| {
+                if a.is_ipv4() {
+                    a.set_port(hello.port as u16);
+                } else if hello.port6 != 0 {
+                    a.set_port(hello.port6 as u16);
+                }
+                a
+            });
         let peer = Peer {
             id: id.clone(),
             name: hello.name,
             platform: hello.platform,
-            address: addr.map(|a| SocketAddr::new(a.ip(), hello.port as u16)),
+            address,
+            addresses: Vec::new(),
         };
         let pair = outgoing.unwrap_or(hello.pair);
         if pair {
