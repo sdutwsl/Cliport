@@ -3,7 +3,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
   outputs = { self, nixpkgs }:
     let
-      each = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin" ];
+      each = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
     in {
       packages = each (system:
         let pkgs = import nixpkgs { inherit system; }; in {
@@ -44,6 +44,11 @@
             packages = tools ++ [ pkgs.flutter ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
               ninja clang gtk3 libayatana-appindicator
             ]);
+          };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          hap = pkgs.mkShell {
+            packages = [ pkgs.qemu-user pkgs.python3 ];
+            CLIPORT_ARM64_LOADER = "${nixpkgs.legacyPackages.aarch64-linux.musl.out}/lib/ld-musl-aarch64.so.1";
           };
         });
     };

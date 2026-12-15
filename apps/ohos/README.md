@@ -20,6 +20,19 @@ scripts/build-ohos.sh
 scripts/ohos-rust.sh x86_64 check --locked -p cliport-ffi
 ```
 
+## 在 Linux 上运行包内核心
+
+完成上面的 HAP 构建后，可以在有 Nix Flakes 的 Linux 上执行这项测试。需要保留 SDK 和构建时生成的 `target/ohos-tools/aarch64/clang`。
+
+```sh
+cargo build --locked -p cliport
+nix develop .#hap -c python3 tests/hap.py
+```
+
+测试直接从未签名 HAP 中读取 `libcliport_ffi.so`，用 SDK 的 Clang 编译一个小型调用程序。QEMU 用户模式和 ARM64 musl 加载器执行这个库，通过与 N-API 桥相同的 Rust 导出函数连接 Linux 守护进程。双方只使用临时数据目录和回环地址。可追加 `--hap <文件路径>` 验证 CI 构建的包，或通过 `--bin <程序路径>` 指定桌面守护进程。
+
+测试覆盖首次配对、双向文本、HTML、PNG、文件完整性、暂停、重启重连和撤销。运行的是打包后的 ARM64 核心，ArkUI、N-API 调度、系统剪贴板、权限和后台行为需在鸿蒙系统上另测。
+
 ## 权限与操作
 
 - 应用声明联网权限。首次启动只启用局域网发现和文本收取。需要读取本机剪贴板时，再点「发送当前剪贴板」或开启前台监听，系统会询问 `ohos.permission.READ_PASTEBOARD`。

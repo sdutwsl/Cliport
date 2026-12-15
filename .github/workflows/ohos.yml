@@ -2,9 +2,9 @@ name: HarmonyOS NEXT
 on:
   push:
     branches: [main]
-    paths: ['apps/ohos/**', 'crates/**', 'Cargo.*', 'scripts/*ohos*', 'scripts/check-hap.py', '.github/workflows/ohos.yml']
+    paths: ['apps/ohos/**', 'apps/cli/**', 'apps/flutter/assets/mark.png', 'crates/**', 'Cargo.*', 'flake.*', 'scripts/*ohos*', 'scripts/check-hap.py', 'tests/hap*', 'tests/peers.py', 'tests/native.py', '.github/workflows/ohos.yml']
   pull_request:
-    paths: ['apps/ohos/**', 'crates/**', 'Cargo.*', 'scripts/*ohos*', 'scripts/check-hap.py', '.github/workflows/ohos.yml']
+    paths: ['apps/ohos/**', 'apps/cli/**', 'apps/flutter/assets/mark.png', 'crates/**', 'Cargo.*', 'flake.*', 'scripts/*ohos*', 'scripts/check-hap.py', 'tests/hap*', 'tests/peers.py', 'tests/native.py', '.github/workflows/ohos.yml']
   workflow_dispatch:
   workflow_call:
 
@@ -43,6 +43,14 @@ jobs:
           echo "$RUNNER_TEMP/command-line-tools/tool/node/bin" >> "$GITHUB_PATH"
           echo "DEVECO_SDK_HOME=$RUNNER_TEMP/command-line-tools/sdk" >> "$GITHUB_ENV"
       - run: scripts/build-ohos.sh
+      - name: Build the Linux peer for the HAP test
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: cargo build --locked -p cliport
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Pair the ARM64 Rust core from the HAP with the desktop daemon
+        run: nix develop .#hap -c python3 tests/hap.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cliport-harmonyos-arm64-unsigned
