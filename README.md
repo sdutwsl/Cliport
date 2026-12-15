@@ -15,7 +15,14 @@ Cliport 让你在一台设备上复制，在另一台设备上粘贴。局域网
 
 ## 开始使用
 
-使用启用了 Flakes 的 NixOS 或 Linux 时，可以直接运行图形客户端。
+**NixOS x86-64 快速启动**。在 [Verify release packages](https://github.com/sdutwsl/Cliport/actions/workflows/release.yml) 的成功运行中下载 `cliport-nixos-x86_64`，解压外层 ZIP 后进入包含 `default.nix` 的目录。保留其中的 Linux 压缩包。以下命令会校验文件，首次运行会获取所需依赖，省去重新编译 Rust 和 Flutter 的时间。
+
+```sh
+sha256sum --check SHA256SUMS
+nix run --file default.nix
+```
+
+使用启用了 Flakes 的 NixOS 或 Linux 时，也可以从源码运行图形客户端。
 
 ```sh
 nix run github:sdutwsl/Cliport#gui

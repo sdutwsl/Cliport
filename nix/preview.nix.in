@@ -1,0 +1,43 @@
+# Use the checked GitHub release package without compiling Rust or Flutter.
+let
+  archive = ./cliport-linux-x86_64.tar.gz;
+  nixpkgs = builtins.fetchTarball {
+    url = "https://github.com/NixOS/nixpkgs/archive/@nixpkgs@.tar.gz";
+    sha256 = "@narHash@";
+  };
+  pkgs = import nixpkgs { system = "x86_64-linux"; config = {}; overlays = []; };
+  hash = "@sha256@";
+in
+assert pkgs.lib.assertMsg (builtins.hashFile "sha256" archive == hash)
+  "Cliport Linux archive does not match the verified release";
+pkgs.stdenvNoCC.mkDerivation {
+  pname = "cliport-preview";
+  version = "@revision@";
+  src = builtins.path { path = archive; name = "cliport-linux-x86_64.tar.gz"; };
+  sourceRoot = "cliport";
+  dontConfigure = true;
+  dontBuild = true;
+  dontStrip = true;
+  nativeBuildInputs = with pkgs; [ autoPatchelfHook wrapGAppsHook3 ];
+  buildInputs = with pkgs; [
+    stdenv.cc.cc.lib zlib gtk3 glib gdk-pixbuf pango harfbuzz at-spi2-core
+    cairo fontconfig libepoxy wayland libayatana-appindicator libayatana-indicator
+    ayatana-ido libdbusmenu
+  ];
+  dontWrapGApps = true;
+  installPhase = ''
+    runHook preInstall
+    mkdir -p "$out/bin" "$out/share/cliport"
+    cp -r cliport data lib "$out/share/cliport/"
+    cp cliport-daemon "$out/bin/"
+    cp cliport@*.zip "$out/share/cliport/"
+    runHook postInstall
+  '';
+  preFixup = ''
+    addAutoPatchelfSearchPath "$out/share/cliport/lib"
+    addAutoPatchelfSearchPath "${pkgs.jre_minimal}/lib"
+    makeWrapper "$out/share/cliport/cliport" "$out/bin/cliport" \
+      --set CLIPORT_BIN "$out/bin/cliport-daemon" "''${gappsWrapperArgs[@]}"
+  '';
+  meta.mainProgram = "cliport";
+}

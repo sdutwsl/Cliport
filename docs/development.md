@@ -78,6 +78,7 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 | [私有中继](../.github/workflows/relay.yml) | 编译上游 Iroh Relay，检查生产配置模板的 TLS 1.3 握手，关闭 mDNS 后按公钥配对并双向同步 |
 | [安全与工作流](../.github/workflows/security.yml) | RustSec 依赖审计、actionlint、ShellCheck、Python 语法及 Actions、Rust、Python、JavaScript、C/C++ 的 CodeQL |
 | [六平台包校验](../.github/workflows/release.yml) | 对同一次运行的六个包核对文件结构、原生架构、桥接符号等，生成并复核 SHA256SUMS |
+| [NixOS 预编译包](../.github/workflows/nixos-preview.yml) | 在六平台校验通过后适配同一份 Linux 包，测试隔离窗口和后台进程，确认替换过的压缩包被拒绝 |
 
 [Dependabot](../.github/dependabot.yml) 每周检查 Cargo、GitHub Actions 和 Pub 版本。依赖更新需通过检查并经人工审核。涉及 Flutter 锁文件时要同步生成 `nix/pubspec.lock.json`。
 
@@ -87,6 +88,18 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 gh workflow run release.yml --ref main
 gh run list --workflow release.yml --limit 3
 ```
+
+### NixOS 预编译包
+
+下载 `cliport-nixos-x86_64` 后，将 `default.nix`、`cliport-linux-x86_64.tar.gz` 和 `SHA256SUMS` 保存在同一目录。运行 `sha256sum --check SHA256SUMS` 和 `nix run --file default.nix`。启动器需要启用 Nix 的 `nix-command` 功能。它从项目的 `flake.lock` 固定 nixpkgs 版本和哈希，为已有程序配置 Nix 库路径。首次启动需要下载当前机器尚未缓存的依赖。命令行程序位于 `$(nix build --no-link --print-out-paths --file default.nix)/bin/cliport-daemon`。
+
+要重新打包仍在保留期内的预览版，可以单独运行 NixOS 工作流。将下面的 `RUN_ID` 替换为同一仓库中从 main 手动触发或由版本标签触发的成功六平台打包运行编号。
+
+```sh
+gh workflow run nixos-preview.yml --ref main -f release_run=RUN_ID
+```
+
+在仓库根目录执行 `python3 nix/preview.py verified nixos <完整提交哈希>` 也能生成这三份文件。`verified` 需包含同一次六平台校验的 Linux 压缩包和校验和文件。生成器会核对该压缩包的 SHA-256，输出目录 `nixos` 必须尚未创建。
 
 ## 排查连接问题
 
