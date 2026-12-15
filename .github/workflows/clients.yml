@@ -167,19 +167,31 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Trace swift compilation for CodeQL
+      - run: scripts/build-ios.sh
+      - run: ditto -c -k --keepParent apps/flutter/build/ios/iphoneos/Runner.app cliport-ios-unsigned.zip
+      - name: Trace Swift compilation for CodeQL
         if: github.workflow == 'Flutter clients'
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: swift
           build-mode: manual
-      - run: scripts/build-ios.sh
-      - name: Analyze swift sources
+      # Compile the app and its extension from scratch with the standalone
+      # Swift driver so the extractor can see each compiler invocation.
+      - name: Build the iOS workspace under CodeQL
+        if: github.workflow == 'Flutter clients'
+        working-directory: apps/flutter/ios
+        run: |
+          xcodebuild build -workspace Runner.xcworkspace -scheme Runner \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/cliport-swift" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=NO SWIFT_ENABLE_COMPILE_CACHE=NO \
+            SWIFT_USE_INTEGRATED_DRIVER=NO
+      - name: Analyze Swift sources
         if: github.workflow == 'Flutter clients'
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:swift
-      - run: ditto -c -k --keepParent apps/flutter/build/ios/iphoneos/Runner.app cliport-ios-unsigned.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cliport-ios-unsigned

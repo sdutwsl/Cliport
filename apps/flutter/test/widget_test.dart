@@ -7,6 +7,7 @@ class Demo implements Client {
   @override
   Json options = {'name': '本机', 'mdns': true};
   final sent = <Json>[];
+  bool paused = false;
   @override
   Future<void> start() async {}
   @override
@@ -26,7 +27,7 @@ class Demo implements Client {
         'mdns': true,
         'sent': 2,
         'received': 7,
-        'paused': sent.any((m) => m['op'] == 'pause'),
+        'paused': paused,
         'pending': [
           {
             'name': 'Tablet',
@@ -52,13 +53,20 @@ class Demo implements Client {
         ],
       };
     }
+    if (message['op'] == 'pause') paused = message['paused'] as bool;
     sent.add(message);
     return {'delivered': 1};
   }
 }
 
 void main() {
-  for (final size in [const Size(390, 844), const Size(1100, 760)]) {
+  for (final size in [
+    const Size(320, 640),
+    const Size(390, 844),
+    const Size(780, 640),
+    const Size(800, 900),
+    const Size(1100, 760),
+  ]) {
     testWidgets('pairing and sending at $size', (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -69,12 +77,15 @@ void main() {
       expect(find.text('023450'), findsOneWidget);
       final confirm = find.text('配对码一致');
       await tester.ensureVisible(confirm);
+      await tester.pumpAndSettle();
       await tester.tap(confirm);
       await tester.pumpAndSettle();
       expect(client.sent.single['code'], '023450');
       await tester.tap(find.text('发送'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Hello');
+      await tester.ensureVisible(find.text('发送文本'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('发送文本'));
       await tester.pumpAndSettle();
       expect(client.sent.last['text'], 'Hello');
@@ -84,4 +95,57 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets('pause blocks sends and resuming preserves the draft', (
+    tester,
+  ) async {
+    final client = Demo();
+    await tester.pumpWidget(Cliport(client: client));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('暂停同步');
+    expect(client.paused, isTrue);
+    await tap('发送');
+    await tester.enterText(find.byType(TextField), 'safe to send after resume');
+    await tap('发送文本');
+    expect(client.sent.where((m) => m['op'] == 'send'), isEmpty);
+    await tap('设备');
+    await tap('继续同步');
+    expect(client.paused, isFalse);
+    await tap('发送');
+    expect(find.text('safe to send after resume'), findsOneWidget);
+    await tap('发送文本');
+    expect(client.sent.last['text'], 'safe to send after resume');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('trust is revoked only after a deliberate choice', (
+    tester,
+  ) async {
+    final client = Demo();
+    await tester.pumpWidget(Cliport(client: client));
+    await tester.pumpAndSettle();
+    final details = find.byTooltip('设备详情');
+    await tester.dragUntilVisible(
+      details,
+      find.byType(ListView).first,
+      const Offset(0, -220),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(client.sent, isEmpty);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销信任'));
+    await tester.pumpAndSettle();
+    expect(client.sent.single, {'op': 'revoke', 'id': 'c' * 64});
+    await tester.pumpWidget(const SizedBox());
+  });
 }
