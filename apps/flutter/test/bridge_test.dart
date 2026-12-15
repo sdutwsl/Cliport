@@ -108,12 +108,16 @@ void main() {
       );
       expect(await mobile({'op': 'history'}), isEmpty);
       await mobile({'op': 'pause', 'paused': true});
-      await mobile({'op': 'stop'});
-      final restored = await mobile(start) as Json;
-      expect(restored['id'], self['id']);
-      expect(restored['paused'], isTrue);
-      expect(restored['trusted'][0]['id'], other['id']);
-      expect(await mobile({'op': 'read'}), isNull);
+      // A settings change can stop and immediately restart the same profile.
+      // Do not wait for the old peer's network tasks to be dropped.
+      for (var restart = 0; restart < 5; restart++) {
+        await mobile({'op': 'stop'});
+        final restored = await mobile(start) as Json;
+        expect(restored['id'], self['id']);
+        expect(restored['paused'], isTrue);
+        expect(restored['trusted'][0]['id'], other['id']);
+        expect(await mobile({'op': 'read'}), isNull);
+      }
       await remote({'op': 'stop'});
       expect(await daemon.exitCode, 0);
     },

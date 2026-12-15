@@ -200,6 +200,47 @@ async fn pair(a: &Engine, b: &Engine) -> Result<()> {
     online(a, b).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_releases_the_profile_even_while_old_handles_exist() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let config = Config {
+        dir: tmp.path().join("restart"),
+        mdns: false,
+        history: true,
+        ..Config::default()
+    };
+    let old = Engine::start(config.clone()).await?;
+    let id = old.id();
+    assert!(Engine::start(config.clone()).await.is_err());
+    old.request(Send {
+        text: "keep this entry".into(),
+    })
+    .await?;
+    old.request(Pause { paused: true }).await?;
+    // A network task or mobile UI callback can still hold a clone at stop.
+    let stale = old.clone();
+    old.close().await;
+    let current = Engine::start(config.clone()).await?;
+    assert_eq!(current.id(), id);
+    assert!(current.paused());
+    assert!(current.request(Read).await?.is_null());
+    assert!(stale.request(ClearHistory).await.is_err());
+    assert!(stale.request(Pause { paused: false }).await.is_err());
+    assert!(stale.request(Read).await.is_err());
+    stale.close().await;
+    assert!(Engine::start(config.clone()).await.is_err());
+    assert_eq!(
+        current.request(History).await?[0]["text"],
+        "keep this entry"
+    );
+    current.request(Pause { paused: false }).await?;
+    current.close().await;
+    let reopened = Engine::start(config).await?;
+    assert!(!reopened.paused());
+    reopened.close().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn mesh_orders_independent_edits_without_leaking_to_unpaired_peers() -> Result<()> {
     let tmp = tempfile::tempdir()?;

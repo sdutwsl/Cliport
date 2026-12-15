@@ -128,7 +128,7 @@ struct Pending {
 }
 
 struct State {
-    store: Store,
+    store: Option<Store>,
     trusted: BTreeMap<String, Peer>,
     found: BTreeMap<String, Peer>,
     pending: BTreeMap<String, Pending>,
@@ -142,6 +142,12 @@ struct State {
     warning: Option<String>,
     sent: u64,
     received: u64,
+}
+
+impl State {
+    fn store(&mut self) -> Result<&mut Store> {
+        self.store.as_mut().context("engine stopped")
+    }
 }
 
 #[derive(Clone)]
@@ -249,7 +255,7 @@ impl Engine {
             port,
             relay,
             state: Mutex::new(State {
-                store,
+                store: Some(store),
                 trusted,
                 clock,
                 winner: (clock, "~".into()),
@@ -286,6 +292,12 @@ impl Engine {
         self.0.state.lock().expect("state poisoned")
     }
 
+    fn running_state(&self) -> Result<MutexGuard<'_, State>> {
+        let state = self.state();
+        ensure!(!*self.0.shutdown.borrow(), "engine stopped");
+        Ok(state)
+    }
+
     pub fn id(&self) -> String {
         self.0.endpoint.id().to_string()
     }
@@ -315,9 +327,27 @@ impl Engine {
         let _ = self.0.shutdown.subscribe().wait_for(|v| *v).await;
     }
 
+    fn begin_shutdown(&self) {
+        let mut s = self.state();
+        if self.0.shutdown.send_replace(true) {
+            return;
+        }
+        // Invalidate outstanding permissions and transfers before closing
+        // sockets. Leave the user's persisted pause preference untouched.
+        s.paused = true;
+        s.pending.clear();
+        s.online.clear();
+        s.latest = None;
+        self.0.pause_epoch.send_replace(());
+        self.0.changed.send_replace(None);
+    }
+
     pub async fn close(&self) {
-        self.0.shutdown.send_replace(true);
+        self.begin_shutdown();
         self.0.endpoint.close().await;
+        // Network tasks and FFI calls may outlive this await. Close the DB
+        // and release its lock under the same mutex that protects every write.
+        self.state().store.take();
     }
 
     fn status(&self) -> Value {
@@ -370,6 +400,10 @@ impl Engine {
 
     /// Commands originate exclusively from the local control channel or in-process FFI.
     pub async fn request(&self, command: Request) -> Result<Value> {
+        ensure!(
+            matches!(command, Request::Stop) || !*self.0.shutdown.borrow(),
+            "engine stopped"
+        );
         match command {
             Request::Status => return Ok(self.status()),
             Request::Pair { id, address } => {
@@ -378,7 +412,7 @@ impl Engine {
                 self.dial(&id, address, true)?;
             }
             Request::Approve { id, code } => {
-                let mut s = self.state();
+                let mut s = self.running_state()?;
                 let p = s.pending.get_mut(&id).context("no pending request")?;
                 ensure!(p.code == code, "pairing code mismatch");
                 p.decision
@@ -388,16 +422,16 @@ impl Engine {
                     .map_err(|_| anyhow::anyhow!("request expired"))?;
             }
             Request::Reject { id } => {
-                let mut s = self.state();
+                let mut s = self.running_state()?;
                 let p = s.pending.remove(&id).context("no pending request")?;
                 if let Some(tx) = p.decision {
                     let _ = tx.send(false);
                 }
             }
             Request::Revoke { id } => {
-                let mut s = self.state();
+                let mut s = self.running_state()?;
                 ensure!(s.trusted.contains_key(&id), "unknown device");
-                s.store.forget(&id)?;
+                s.store()?.forget(&id)?;
                 s.trusted.remove(&id);
                 s.pending.remove(&id);
                 if let Some(conn) = s.online.remove(&id) {
@@ -405,9 +439,9 @@ impl Engine {
                 }
             }
             Request::Pause { paused } => {
-                let mut s = self.state();
+                let mut s = self.running_state()?;
                 if s.paused != paused {
-                    s.store.set_paused(paused)?;
+                    s.store()?.set_paused(paused)?;
                     s.paused = paused;
                     // Abort work begun before a pause, even if the user resumes quickly.
                     self.0.pause_epoch.send_replace(());
@@ -489,11 +523,13 @@ impl Engine {
                     None => Value::Null,
                 });
             }
-            Request::History => return Ok(serde_json::to_value(self.state().store.history()?)?),
-            Request::ClearHistory => self.state().store.clear()?,
-            Request::Stop => {
-                self.0.shutdown.send_replace(true);
+            Request::History => {
+                return Ok(serde_json::to_value(
+                    self.running_state()?.store()?.history()?,
+                )?);
             }
+            Request::ClearHistory => self.running_state()?.store()?.clear()?,
+            Request::Stop => self.begin_shutdown(),
         }
         Ok(json!({"ok":true}))
     }
@@ -510,7 +546,7 @@ impl Engine {
             _ => None,
         };
         let clock = change.clock.max(s.clock);
-        s.store.record(clock, now(), &change.origin, text)?;
+        s.store()?.record(clock, now(), &change.origin, text)?;
         s.clock = clock;
         // Tell neighbors how to order their next event without forwarding the content.
         self.0.hints.send_replace(clock);

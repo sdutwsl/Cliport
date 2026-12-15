@@ -198,7 +198,7 @@ impl Engine {
 
     pub(super) fn dial(&self, id: &str, address: Option<SocketAddr>, pair: bool) -> Result<()> {
         let key = id.parse::<EndpointId>()?;
-        let mut s = self.state();
+        let mut s = self.running_state()?;
         ensure!(
             !s.pending.contains_key(id) && !s.online.contains_key(id),
             "already connected or pending"
@@ -352,7 +352,7 @@ impl Engine {
             let code = format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000);
             let (decision, confirmed) = oneshot::channel();
             {
-                let mut s = self.state();
+                let mut s = self.running_state()?;
                 ensure!(
                     s.pending.len() < 8
                         && !s.pending.contains_key(&id)
@@ -390,7 +390,7 @@ impl Engine {
             }
         }
         tx.finish()?;
-        let mut s = self.state();
+        let mut s = self.running_state()?;
         if pair {
             ensure!(
                 s.pending
@@ -410,7 +410,7 @@ impl Engine {
             ensure!(outgoing.is_some() == (self.id() < id), "duplicate session");
             old.close(0u32.into(), b"duplicate");
         }
-        s.store.trust(&peer)?;
+        s.store()?.trust(&peer)?;
         s.clock = s.clock.max(hello.clock);
         self.0.hints.send_replace(s.clock);
         s.trusted.insert(id.clone(), peer);
