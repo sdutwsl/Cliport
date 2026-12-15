@@ -38,6 +38,7 @@ nix run github:sdutwsl/Cliport#gui
 ## 后台运行
 
 - **Linux、Windows、macOS** 默认点窗口的 × 隐藏到托盘。用「显示 Cliport」或再次打开应用恢复窗口。托盘可以暂停、继续或「停止同步并退出」。在「设置 → 后台运行」里可关闭点 × 隐藏、开启当前用户登录启动、调整同步服务崩溃恢复。登录启动默认关闭。没有托盘宿主的桌面也可以再次启动应用唤回原窗口。
+- **HarmonyOS NEXT** 在「同步设置」启用后台设备连接。支持关闭拦截的鸿蒙 PC 上，点 × 默认最小化，可从任务栏或状态栏恢复。任务是否获批以系统反馈为准，详见[鸿蒙后台设置](apps/ohos/README.md#后台运行)。
 - **Android** 在设备页点击「后台运行」，打开「后台保持连接」并保存。看到「后台服务运行中」后再切换应用。服务通过[设备连接前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)运行。允许显示通知后，可从通知栏暂停、继续或关闭后台。需要直接覆盖手机剪贴板时，另行打开「在后台写入收到的文本」。默认回到前台才写入。普通应用受[系统剪贴板读取限制](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data)约束，发送可用分享或输入法面板。强行停止和系统省电管控仍可能中断连接。
 - **iOS** 可在「设置」打开「切换应用后完成发送」。只为正在发送的内容申请[有限的后台执行时间](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app)，接收和写入仍需回到前台。
 
@@ -50,7 +51,7 @@ CLI 可用 `cliport daemon --supervise` 开启异常退出恢复。短时间内�
 | Linux | X11、支持 data-control 的 Wayland 桌面可后台同步 | x86-64 tar.gz，基于 Ubuntu 24.04。NixOS 推荐 Flake。GNOME Wayland 另附[纯文本扩展](docs/development.md#gnome-wayland) |
 | Windows | Win32 剪贴板与独立守护进程 | x86-64 zip，解压后运行 `cliport.exe` |
 | macOS | NSPasteboard 与独立守护进程 | macOS 12 起，Intel 与 Apple Silicon 通用 zip，临时签名，未公证 |
-| HarmonyOS NEXT | ArkUI 前台收取，手动发送或授权后监听文本与 HTML | [ARM64 HAP](apps/ohos/README.md)，未签名，鸿蒙 PC 真机权限与后台行为待验证 |
+| HarmonyOS NEXT | ArkUI、多设备互联长时任务、可选后台写入文本与 PC 状态栏 | [ARM64 HAP](apps/ohos/README.md)，未签名，鸿蒙 PC 真机权限与后台行为待验证 |
 | Android | 可选后台保持连接和接收文本，支持前台监听、分享和输入法面板 | ARM64 APK，预览用调试签名 |
 | iOS | 前台收取，主动粘贴或从分享扩展导入草稿 | [ARM64 设备版 .app](apps/flutter/README.md)，含分享扩展，未签名，需配置 App Group 与相应授权 |
 

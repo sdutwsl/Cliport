@@ -4,6 +4,7 @@
     "deviceTypes":["2in1","tablet","phone"],
     "deliveryWithInstall":true, "installationFree":false, "pages":"$profile:main_pages",
     "abilities":[{
+      "backgroundModes":["multiDeviceConnection"], "launchType":"singleton",
       "name":"EntryAbility","srcEntry":"./ets/entryability/EntryAbility.ets",
       "label":"$string:app_name","icon":"$media:mark","exported":true,
       "startWindowIcon":"$media:mark", "startWindowBackground":"$color:background",
@@ -11,6 +12,7 @@
     }],
     "requestPermissions":[
       {"name":"ohos.permission.INTERNET"},
+      {"name":"ohos.permission.KEEP_BACKGROUND_RUNNING"},
       {"name":"ohos.permission.READ_PASTEBOARD", "reason":"$string:clipboard_reason",
        "usedScene":{"abilities":["EntryAbility"],"when":"inuse"}}
     ]

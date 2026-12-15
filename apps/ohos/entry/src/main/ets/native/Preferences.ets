@@ -8,6 +8,9 @@ export class Options {
   rich: boolean = false;
   receiveFiles: boolean = false;
   history: boolean = false;
+  background: boolean = false;
+  backgroundText: boolean = false;
+  minimizeOnClose: boolean = true;
 }
 
 export async function loadOptions(ctx: common.UIAbilityContext): Promise<Options> {
@@ -20,6 +23,9 @@ export async function loadOptions(ctx: common.UIAbilityContext): Promise<Options
     options.rich = (await store.get('rich', false)) as boolean;
     options.receiveFiles = (await store.get('files', false)) as boolean;
     options.history = (await store.get('history', false)) as boolean;
+    options.background = (await store.get('background', false)) as boolean;
+    options.backgroundText = (await store.get('backgroundText', false)) as boolean;
+    options.minimizeOnClose = (await store.get('minimizeOnClose', true)) as boolean;
     return options;
   } catch (error) {
     throw new Error('无法读取设置。' + (error as Error).message);
@@ -35,6 +41,9 @@ export async function saveOptions(ctx: common.UIAbilityContext, options: Options
     await store.put('rich', options.rich);
     await store.put('files', options.receiveFiles);
     await store.put('history', options.history);
+    await store.put('background', options.background);
+    await store.put('backgroundText', options.backgroundText);
+    await store.put('minimizeOnClose', options.minimizeOnClose);
     await store.flush();
   } catch (error) {
     throw new Error('无法保存设置。' + (error as Error).message);

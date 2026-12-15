@@ -1,6 +1,7 @@
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { invoke } from 'libcliport.so';
+import { BackgroundConnection, requestNotices } from '../native/Background';
 import { Options, loadOptions, saveOptions } from '../native/Preferences';
 import { InboxFile, receiveData, receiveImage, sendSelected, exportFile } from '../native/Media';
 
@@ -93,6 +94,16 @@ async function rpc<T>(command: Command): Promise<T> {
 @Component
 struct Index {
   @StorageLink('active') active: boolean = true;
+  @StorageLink('visible') visible: boolean = true;
+  @StorageLink('canMinimize') canMinimize: boolean = false;
+  @StorageLink('trayAvailable') trayAvailable: boolean = false;
+  @State minimizeOnClose: boolean = true;
+  @State keepConnected: boolean = false;
+  @State backgroundText: boolean = false;
+  @State backgroundStatus: string = '未开启后台连接';
+  private keepAlive?: BackgroundConnection;
+  private saved: Options = new Options();
+  private lastBackgroundCheck: number = 0;
   @State status: Status | undefined = undefined;
   @State caption: string = '正在启动…';
   @State autoShare: boolean = false;
@@ -118,16 +129,48 @@ struct Index {
   private listening: boolean = false;
 
   aboutToAppear(): void {
+    this.keepAlive = new BackgroundConnection(this.context(), (message: string) => {
+      if (this.backgroundStatus !== message) {
+        this.backgroundStatus = message;
+      }
+    });
     this.start();
   }
 
   aboutToDisappear(): void {
+    this.keepAlive?.dispose().catch(() => console.warn('Cannot release background task'));
     clearInterval(this.timer);
     this.stopListening();
   }
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private applyBackground(options: Options): void {
+    this.saved = options;
+    this.keepConnected = options.background;
+    this.backgroundText = options.backgroundText;
+    this.minimizeOnClose = options.minimizeOnClose;
+    AppStorage.setOrCreate('minimizeOnClose', options.minimizeOnClose);
+    this.keepAlive?.retry();
+  }
+
+  private async exitApp(): Promise<void> {
+    if (this.changing) {
+      return;
+    }
+    this.changing = true;
+    try {
+      this.stopListening();
+      await this.keepAlive?.stop();
+      await rpc<Receipt>({ op: 'stop' });
+      AppStorage.setOrCreate('minimizeOnClose', false);
+      await this.context().terminateSelf();
+    } catch (e) {
+      this.caption = '无法退出，请重试。' + (e as Error).message;
+      this.changing = false;
+    }
   }
 
   private async launch(options: Options): Promise<void> {
@@ -146,6 +189,7 @@ struct Index {
     this.rich = options.rich;
     this.files = options.receiveFiles;
     this.history = options.history;
+    this.applyBackground(options);
     this.applied = '';
     this.previous = '';
     this.inbox = [];
@@ -174,14 +218,43 @@ struct Index {
     options.rich = this.rich;
     options.receiveFiles = this.rich && this.files;
     options.history = this.history;
+    options.background = this.keepConnected;
+    options.backgroundText = this.backgroundText;
+    options.minimizeOnClose = this.minimizeOnClose;
     if (!options.name || (options.relay && !options.relay.startsWith('https://'))) {
       this.caption = '请填写设备名。中继应为 HTTPS 地址或留空。';
       return;
     }
     this.changing = true;
+    if (options.background && !this.saved.background) {
+      try {
+        await requestNotices(this.context());
+      } catch (e) {
+        this.caption = '请允许后台任务通知后再试。' + (e as Error).message;
+        this.changing = false;
+        return;
+      }
+    }
+    if (this.saved.name === options.name && this.saved.mdns === options.mdns &&
+        this.saved.relay === options.relay && this.saved.rich === options.rich &&
+        this.saved.receiveFiles === options.receiveFiles && this.saved.history === options.history) {
+      try {
+        await saveOptions(this.context(), options);
+        this.applyBackground(options);
+        this.showOptions = false;
+        this.caption = '已保存后台设置';
+      } catch (e) {
+        this.caption = (e as Error).message;
+      } finally {
+        this.changing = false;
+      }
+      await this.refresh();
+      return;
+    }
     this.stopListening();
     clearInterval(this.timer);
     try {
+      await this.keepAlive?.stop();
       await rpc<Receipt>({ op: 'stop' });
       await this.launch(options);
       await saveOptions(this.context(), options);
@@ -239,21 +312,45 @@ struct Index {
   }
 
   private async refresh(): Promise<void> {
-    if (this.refreshing || this.changing || !this.active) {
+    if (this.refreshing || this.changing) {
       return;
+    }
+    if (!this.active || !this.visible) {
+      if (!this.keepAlive?.running || Date.now() - this.lastBackgroundCheck < 3500) {
+        return;
+      }
+      this.lastBackgroundCheck = Date.now();
     }
     this.refreshing = true;
     try {
       const current = await rpc<Status>({ op: 'status' });
+      if (this.changing) {
+        return;
+      }
       this.status = current;
-      if (current.paused || !this.active) {
+      const connected = !current.paused && current.trusted.some((device: Device) => device.online === true);
+      await this.keepAlive?.update(this.saved.background, connected, this.active && this.visible);
+      if (current.paused || this.changing) {
+        return;
+      }
+      const allowBackgroundText = this.saved.background && this.saved.backgroundText && !!this.keepAlive?.running && !this.keepAlive?.suspended;
+      if ((!this.active || !this.visible) && !allowBackgroundText) {
         return;
       }
       if (!current.revision || this.applied === current.revision || current.revision.startsWith(current.id + '/')) {
         return;
       }
       const clip = await rpc<Content | null>({ op: 'read' });
-      if (!clip || clip.origin === current.id || !this.active || this.changing) {
+      if (!clip || clip.origin === current.id || this.changing) {
+        return;
+      }
+      if (!this.active || !this.visible) {
+        if (!allowBackgroundText || !clip.text || !this.keepAlive?.running) {
+          return;
+        }
+        this.previous = clip.text;
+        await receiveData(this.board, pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, clip.text));
+        this.applied = clip.origin + '/' + clip.clock.toString();
         return;
       }
       const stamp = clip.origin + '/' + clip.clock.toString();
@@ -262,7 +359,7 @@ struct Index {
         this.caption = '已收到文件，可从本机收件箱另存';
       } else if (clip.mime === 'image/png' && !current.text_only) {
         const encoded = await rpc<string>({ op: 'read_image', revision: stamp });
-        await receiveImage(this.board, encoded, () => this.active && !this.changing && !this.status?.paused);
+        await receiveImage(this.board, encoded, () => this.active && this.visible && !this.changing && !this.status?.paused);
         this.caption = '已写入图片';
       } else if (clip.text || clip.html) {
         this.previous = clip.text || '';
@@ -303,7 +400,7 @@ struct Index {
   }
 
   private onCopy = (): void => {
-    if (this.autoShare && this.active && !this.status?.paused) {
+    if (this.autoShare && this.active && this.visible && !this.status?.paused) {
       this.readBoard(false);
     }
   };
@@ -328,7 +425,7 @@ struct Index {
       }
       const html = !this.status?.text_only && data.hasType(pasteboard.MIMETYPE_TEXT_HTML) ? data.getPrimaryHtml() : '';
       const text = data.getPrimaryText() || (html ? data.getRecord(0).toPlainText() : '');
-      if (text && (force || (this.autoShare && text !== this.previous)) && this.active) {
+      if (text && (force || (this.autoShare && text !== this.previous)) && this.active && this.visible && !this.changing && !this.status?.paused) {
         this.previous = text;
         if (html) {
           await this.action({ op: 'send_html', text: text, html: html });
@@ -400,6 +497,33 @@ struct Index {
   setup() {
     Column({ space: 12 }) {
       Text('同步设置').fontWeight(FontWeight.Bold).fontSize(19).fontColor('#123D39')
+      Text('后台运行').fontColor('#123D39').fontWeight(FontWeight.Bold)
+      if (this.canMinimize) {
+        Row() {
+          Text('点 × 最小化并保留窗口').layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.minimizeOnClose }).selectedColor('#006F61')
+            .onChange((v: boolean) => this.minimizeOnClose = v)
+        }.width('100%')
+        Text(this.trayAvailable ? '可从状态栏显示窗口、暂停同步或退出。' : '可从任务栏恢复窗口。')
+          .fontColor('#586F6B').fontSize(13)
+      }
+      Row() {
+        Text('后台保持设备连接').layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.keepConnected }).selectedColor('#006F61')
+          .onChange((v: boolean) => this.keepConnected = v)
+      }.width('100%')
+      Text('连接可信设备时申请多设备互联长时任务。是否持续运行由系统决定。')
+        .fontColor('#586F6B').fontSize(13)
+      if (this.keepConnected) {
+        Row() {
+          Text('在后台写入收到的文本').layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.backgroundText }).selectedColor('#006F61')
+            .onChange((v: boolean) => this.backgroundText = v)
+        }.width('100%')
+        Text('允许覆盖本机剪贴板。后台不会读取剪贴板，未允许写入时回到前台处理。')
+          .fontColor('#586F6B').fontSize(13)
+      }
+      Divider()
       TextInput({ placeholder: '设备名称', text: this.name }).maxLength(30)
         .onChange((v: string) => this.name = v)
       Row() {
@@ -432,8 +556,10 @@ struct Index {
           secondaryButton: { value: '清除', action: () => { this.action({ op: 'clear_history' }); } } });
       })
       Text('过滤器可能遗漏密码。复制敏感信息前请暂停同步。').fontColor('#586F6B').fontSize(13)
-      Button('保存并重新连接').backgroundColor('#006F61').enabled(!this.changing && !this.choosing)
+      Button('保存设置').backgroundColor('#006F61').enabled(!this.changing && !this.choosing)
         .onClick(() => this.applySettings())
+      Button('停止同步并退出').backgroundColor('#FBE7E3').fontColor('#973D31')
+        .enabled(!this.changing && !this.choosing).onClick(() => this.exitApp())
     }.padding(18).width('100%').backgroundColor(Color.White).borderRadius(16)
   }
 
@@ -478,6 +604,7 @@ struct Index {
               .fontColor('#BBF4DE').fontSize(13)
           }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor('#083E3D').borderRadius(20).padding(20)
           Text(this.caption).fontSize(14).fontColor('#365A54')
+          Text(this.backgroundStatus).fontSize(13).fontColor('#586F6B')
           if (this.status.warning) {
             Text(this.status.warning).fontSize(14).fontColor('#9B432F')
           }

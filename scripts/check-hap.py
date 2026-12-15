@@ -1,4 +1,5 @@
 """Verify native dependencies in the actual package, including DT_NEEDED names."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,8 +13,12 @@ with ZipFile(sys.argv[1]) as hap, tempfile.TemporaryDirectory() as tmp:
     assert hap.testzip() is None
     assert {"module.json", "ets/modules.abc"} <= set(hap.namelist())
     module = hap.read("module.json")
-    for permission in [b"ohos.permission.READ_PASTEBOARD", b"ohos.permission.INTERNET"]:
-        assert permission in module
+    info = json.loads(module)["module"]
+    permissions = {permission["name"] for permission in info["requestPermissions"]}
+    assert {"ohos.permission.READ_PASTEBOARD", "ohos.permission.INTERNET",
+            "ohos.permission.KEEP_BACKGROUND_RUNNING"} <= permissions
+    entry, = (a for a in info["abilities"] if a["name"] == "EntryAbility")
+    assert entry["backgroundModes"] == ["multiDeviceConnection"]
     for lib in ["libcliport.so", "libcliport_ffi.so", "libc++_shared.so"]:
         native = Path(tmp, lib)
         native.write_bytes(hap.read("libs/arm64-v8a/" + lib))
