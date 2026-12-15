@@ -29,7 +29,7 @@ def terminate(child):
 
 
 class Instance:
-    def __init__(self, root, name, stack, wayland):
+    def __init__(self, root, name, stack, wayland, *, binary, mdns):
         self.wayland = wayland
         self.stack = stack
         self.dir = root / name
@@ -42,14 +42,24 @@ class Instance:
             config = runtime / "sway.conf"
             config.write_text("xwayland disable\noutput * resolution 800x600\n")
             self.env.update(XDG_SESSION_TYPE="wayland", WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
-            self.spawn(["sway", "-c", str(config)])
+            compositor = self.spawn(["sway", "-c", str(config)])
             socket = wait(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None))
             self.env["WAYLAND_DISPLAY"] = socket.name
             # The display socket can appear seconds before wlroots exposes a seat.
             ipc = wait(lambda: next((p for p in runtime.glob("sway-ipc.*.sock") if p.is_socket()), None))
-            seats = sp.check_output(["swaymsg", "-s", str(ipc), "-r", "-t", "get_seats"],
-                                    env=self.env, timeout=20)
-            assert json.loads(seats), "headless compositor did not create a seat"
+            def seat_ready():
+                if compositor.poll() is not None:
+                    raise RuntimeError(f"Sway exited during startup ({compositor.returncode})")
+                # swaymsg has its own short IPC timeout. On a cold runner Sway
+                # can still be initializing even after both sockets exist.
+                try:
+                    result = sp.run(["swaymsg", "-s", str(ipc), "-r", "-t", "get_seats"],
+                                    env=self.env, capture_output=True, timeout=6)
+                except sp.TimeoutExpired:
+                    return False
+                return result.returncode == 0 and bool(json.loads(result.stdout))
+
+            wait(seat_ready, seconds=25)
         else:
             child = self.spawn(["Xvfb", "-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"], stdout=sp.PIPE)
             number = child.stdout.readline().decode().strip()
@@ -57,9 +67,9 @@ class Instance:
             self.env["DISPLAY"] = ":" + number
         self.copy("private at startup")
         wait(lambda: self.paste() == b"private at startup")
-        self.cmd = [options.bin, "--data-dir", str(self.dir)]
+        self.cmd = [binary, "--data-dir", str(self.dir)]
         self.daemon = self.spawn([*self.cmd, "daemon", "--name", name, "--receive-files", "--share-files",
-                                  *([] if options.mdns else ["--no-mdns"])])
+                                  *([] if mdns else ["--no-mdns"])])
         wait(lambda: (self.dir / "control").exists())
         self.id = self.call("status")["id"]
 
@@ -89,9 +99,9 @@ class Instance:
         return sp.run(cmd, env=self.env, capture_output=True, timeout=6).stdout
 
 
-def run(root, stack):
-    a = Instance(root, "test-a", stack, False)
-    b = Instance(root, "test-b", stack, options.wayland)
+def run(root, stack, options):
+    a = Instance(root, "test-a", stack, False, binary=options.bin, mdns=options.mdns)
+    b = Instance(root, "test-b", stack, options.wayland, binary=options.bin, mdns=options.mdns)
     if options.mdns:
         wait(lambda: any(d["id"] == b.id for d in a.call("status")["discovered"]))
         a.call("pair", b.id)
@@ -161,4 +171,4 @@ if __name__ == "__main__":
     parser.add_argument("--wayland", action="store_true")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory, ExitStack() as scope:
-        run(Path(directory), scope)
+        run(Path(directory), scope, options)

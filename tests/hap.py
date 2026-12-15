@@ -12,14 +12,15 @@ from pathlib import Path
 import select
 import subprocess as sp
 import tempfile
+import time
 from zipfile import ZipFile
 
-from native import terminate, wait
+from native import Instance, terminate, wait
 from peers import Peer, environment
 
 
 class HapCore:
-    def __init__(self, stack, root, hap):
+    def __init__(self, stack, root, hap, *, mdns=False):
         with ZipFile(hap) as archive:
             native = archive.read("libs/arm64-v8a/libcliport_ffi.so")
         (root / "libcliport_ffi.so").write_bytes(native)
@@ -35,8 +36,9 @@ class HapCore:
             stdin=sp.PIPE, stdout=sp.PIPE, encoding="utf-8", env=env)
         stack.callback(terminate, self.child)
         self.config = {"name": "ARM64 HAP", "dir": str(root / "mobile"),
-                       "platform": "HarmonyOS NEXT", "mdns": False, "receive_files": True}
+                       "platform": "HarmonyOS NEXT", "mdns": mdns, "receive_files": True}
         state = self("start", config=self.config)
+        assert state["mdns"] == mdns
         self.id, self.port = state["id"], state["port"]
 
     def __call__(self, op, *args, **fields):
@@ -53,11 +55,19 @@ class HapCore:
             raise RuntimeError(response["error"])
         return response["result"]
 
+    def close(self):
+        self("stop")
+        self.child.stdin.close()
+        assert self.child.wait(timeout=10) == 0
+
 
 def run(root, stack, args):
     mobile = HapCore(stack, root, args.hap)
     desktop = Peer(stack, root, args.bin, "desktop")
     desktop.pair(mobile)
+    # Without discovery both sides need a usable route when either port changes.
+    assert mobile("status")["trusted"][0]["address"]
+    assert desktop("status")["trusted"][0]["address"]
     assert desktop("send", text="你好，鸿蒙 PC 🖥\n第二行")["delivered"] == 1
     assert mobile("read")["text"] == "你好，鸿蒙 PC 🖥\n第二行"
     html = "<strong>来自 ARM64</strong>"
@@ -84,16 +94,59 @@ def run(root, stack, args):
     assert desktop("read")["text"] == "重连后发送"
     mobile("revoke", id=desktop.id)
     assert not mobile("status")["trusted"]
-    mobile("stop")
-    mobile.child.stdin.close()
-    assert mobile.child.wait(timeout=10) == 0
+    mobile.close()
     desktop.stop()
     print("ARM64 Rust core from the HAP passed pairing, text, HTML, PNG, file, pause, restart and revocation")
+
+
+def wayland(root, stack, args):
+    desk = Instance(root, "test-wayland", stack, True, binary=args.bin, mdns=True)
+    mobile = HapCore(stack, root, args.hap, mdns=True)
+    wait(lambda: any(p["id"] == mobile.id for p in desk.call("status")["discovered"]), 25)
+    wait(lambda: any(p["id"] == desk.id for p in mobile("status")["discovered"]), 25)
+    mobile("pair", id=desk.id)
+    pin = wait(lambda: mobile("status")["pending"])[0]["code"]
+    assert pin == wait(lambda: desk.call("status")["pending"])[0]["code"]
+    mobile("approve", desk.id, pin)
+    assert not desk.call("status")["trusted"]
+    desk.call("approve", mobile.id, pin)
+    wait(lambda: any(p["online"] for p in mobile("status")["trusted"]))
+    wait(lambda: any(p["online"] for p in desk.call("status")["trusted"]))
+    assert desk.call("read") is None and mobile("read") is None
+    text = "来自 Wayland 的文字。\n第二行 ✓"
+    desk.copy(text)
+    wait(lambda: (mobile("read") or {}).get("text") == text)
+    reply = "来自 ARM64 的文字 🥝"
+    assert mobile("send", text=reply)["delivered"] == 1
+    wait(lambda: desk.paste() == reply.encode())
+    desk.copy("confidential clipboard sample", sensitive=True)
+    time.sleep(1)
+    assert desk.call("status")["sent"] == 1
+    assert mobile("send_html", text="富文本", html="<b>富文本</b>")["delivered"] == 1
+    wait(lambda: "富文本".encode() in desk.paste("text/html"))
+    desk.copy(Path("apps/flutter/assets/mark.png").read_bytes(), "image/png")
+    wait(lambda: mobile("read").get("mime") == "image/png")
+    source = root / "sample.bin"
+    source.write_bytes(bytes(range(256)) * 4097)
+    desk.copy(source.as_uri() + "\r\n", "text/uri-list")
+    saved = wait(lambda: mobile("read").get("file"))
+    assert Path(saved).read_bytes() == source.read_bytes()
+    wait(lambda: desk.call("status")["sent"] == 3)
+    assert mobile("status")["sent"] == 2
+    mobile("revoke", id=desk.id)
+    wait(lambda: not desk.call("status")["trusted"][0]["online"])
+    desk.call("stop")
+    assert desk.daemon.wait(timeout=8) == 0
+    mobile.close()
+    print("Wayland and HAP core passed mDNS, clipboard exchange, privacy markers and echo suppression")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", default="target/debug/cliport")
     parser.add_argument("--hap", default="apps/ohos/entry/build/default/outputs/default/entry-default-unsigned.hap")
-    with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
-        run(Path(work), stack, parser.parse_args())
+    parser.add_argument("--wayland", action="store_true", help="Also use a private Sway display and mDNS")
+    args = parser.parse_args()
+    for case in ([run, wayland] if args.wayland else [run]):
+        with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+            case(Path(work), stack, args)

@@ -59,6 +59,7 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 ```
 
 - `peers.py` 在临时目录创建两个无界面实例，使用回环地址测试配对、UTF-8、文件授权、暂停和撤销。
+- `nix develop -c python3 tests/limits.py --bin ./result/bin/cliport` 需要约 1 GiB 临时空间。它实际收发 1 MiB 文本、空文件和 512 MiB 文件，复核 SHA-256，并验证多 1 字节时拒绝传输、传输中暂停时清理临时文件。
 - `discovery.py` 使用 mDNS 和两个临时身份。双方重启后必须在新端口上重新连接，不得重放之前的文本。
 - `native.py` 启动独立 Xvfb 和无头 Sway 会话。去掉 `--wayland` 可测两个 X11 会话，去掉 `--mdns` 可改用回环直连。测试包括启动基准、暂停恢复、敏感标记、双向传输和回声抑制。
 - `gnome.py` 使用 GJS、两个真实核心和内存剪贴板模拟 Shell 回调。完整 GNOME Shell 会话仍需单独验证。
@@ -73,7 +74,7 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 | --- | --- |
 | [Rust 与原生剪贴板](../.github/workflows/core.yml) | Linux、Windows、Intel Mac 上的 Rust 测试，格式与 Clippy，端口变更后的发现和重连，X11、Sway、GNOME 桥接及 Nix GUI 启动 |
 | [Flutter 客户端](../.github/workflows/clients.yml) | Dart 格式与分析、不同屏幕尺寸、FFI 与 CLI 配对、Nix 依赖锁和五个平台的构建。桌面包实际启动 daemon，移动端在构建时执行 CodeQL |
-| [HarmonyOS NEXT](../.github/workflows/ohos.yml) | 校验固定 SDK 归档的 SHA-256，交叉编译 Rust，构建未签名 HAP，验证权限声明与动态依赖，运行[包内 ARM64 核心与 Linux 的互传测试](../apps/ohos/README.md#在-linux-上运行包内核心) |
+| [HarmonyOS NEXT](../.github/workflows/ohos.yml) | 校验固定 SDK 归档的 SHA-256，交叉编译 Rust，构建未签名 HAP，验证权限声明与动态依赖，运行[包内 ARM64 核心与 Linux 无界面实例、Wayland 桌面的互传测试](../apps/ohos/README.md#在-linux-上运行包内核心) |
 | [私有中继](../.github/workflows/relay.yml) | 编译上游 Iroh Relay，检查生产配置模板的 TLS 1.3 握手，关闭 mDNS 后按公钥配对并双向同步 |
 | [安全与工作流](../.github/workflows/security.yml) | RustSec 依赖审计、actionlint、ShellCheck、Python 语法及 Actions、Rust、Python、JavaScript、C/C++ 的 CodeQL |
 | [六平台包校验](../.github/workflows/release.yml) | 对同一次运行的六个包核对文件结构、原生架构、桥接符号等，生成并复核 SHA256SUMS |

@@ -47,7 +47,7 @@
           };
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           hap = pkgs.mkShell {
-            packages = [ pkgs.qemu-user pkgs.python3 ];
+            packages = with pkgs; [ qemu-user python3 sway-unwrapped wl-clipboard ];
             CLIPORT_ARM64_LOADER = "${nixpkgs.legacyPackages.aarch64-linux.musl.out}/lib/ld-musl-aarch64.so.1";
           };
         });
