@@ -3,10 +3,13 @@ use anyhow::{Context, Result, bail, ensure};
 use cliport_protocol::{ALPN, Decision, Hello};
 use iroh::{
     EndpointAddr, EndpointId,
-    endpoint::{Connection, IncomingAddr, RecvStream, SendStream},
+    endpoint::{Connection, IncomingAddr, LocalTransportAddr, RecvStream, SendStream},
 };
 use prost::Message;
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
+};
 use tokio::{
     sync::oneshot,
     time::{sleep, timeout},
@@ -49,6 +52,26 @@ fn routes(state: &super::State, id: &str) -> Vec<SocketAddr> {
     candidates
 }
 
+fn lan_source(remote: SocketAddr, local: LocalTransportAddr) -> Option<SocketAddr> {
+    if local_ip(remote.ip()) {
+        return Some(remote);
+    }
+    // Two profiles on one host may reconnect via a cached VPN address.
+    // Require the packet's destination and source to be the same local IP.
+    // Save loopback for this case, never the external interface address.
+    let LocalTransportAddr::Ip(Some(destination)) = local else {
+        return None;
+    };
+    if destination != remote.ip() || destination.is_unspecified() || destination.is_multicast() {
+        return None;
+    }
+    let ip = match destination {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+    };
+    Some(SocketAddr::new(ip, remote.port()))
+}
+
 // QUIC may migrate to a different interface during pairing. Only persist a
 // LAN address, but retain the original route if the selected path is outside
 // our LAN scope (for example, a VPN interface).
@@ -72,15 +95,19 @@ fn reconnect_address(
 impl Engine {
     pub(super) async fn listen(self) {
         while let Some(incoming) = self.0.endpoint.accept().await {
+            // Iroh can race several paths for one connection. Ignore each
+            // disallowed path without aborting a concurrent LAN handshake.
             let addr = match incoming.remote_addr() {
-                IncomingAddr::Ip(addr) if self.0.relay.is_some() || local_ip(addr.ip()) => {
-                    Some(addr)
+                IncomingAddr::Ip(addr) if self.0.relay.is_some() => Some(addr),
+                IncomingAddr::Ip(addr) => {
+                    let Some(lan) = lan_source(addr, incoming.local_addr()) else {
+                        incoming.ignore();
+                        continue;
+                    };
+                    Some(lan)
                 }
                 IncomingAddr::Relay { url, .. } if Some(&url) == self.0.relay.as_ref() => None,
                 _ => {
-                    // Iroh can race several paths for the same connection.
-                    // A refusal on a disallowed path would also abort the
-                    // concurrent LAN handshake. Drop only this attempt.
                     incoming.ignore();
                     continue;
                 }
@@ -396,6 +423,27 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_same_host_traffic_can_use_an_external_interface_in_lan_mode() -> Result<()> {
+        let remote = "100.64.1.2:4321".parse::<SocketAddr>()?;
+        let local = |ip| LocalTransportAddr::Ip(Some(ip));
+        assert_eq!(
+            lan_source(remote, local(remote.ip())),
+            Some("127.0.0.1:4321".parse()?)
+        );
+        assert_eq!(lan_source(remote, local("100.64.1.3".parse()?)), None);
+        assert_eq!(lan_source(remote, LocalTransportAddr::Ip(None)), None);
+        let v6 = "[2001:db8::3]:5678".parse::<SocketAddr>()?;
+        assert_eq!(lan_source(v6, local(v6.ip())), Some("[::1]:5678".parse()?));
+        assert_eq!(lan_source(v6, local("2001:db8::4".parse()?)), None);
+        let private = "192.168.2.2:1234".parse()?;
+        assert_eq!(
+            lan_source(private, LocalTransportAddr::Ip(None)),
+            Some(private)
+        );
+        Ok(())
+    }
 
     #[test]
     fn path_migration_cannot_erase_the_original_lan_route() -> Result<()> {
