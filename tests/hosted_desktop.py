@@ -29,9 +29,10 @@ def run(binary, root, stack):
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or platform.system() not in ("Windows", "Darwin")):
         raise SystemExit("Run only in a disposable macOS or Windows GitHub-hosted job")
-    desktop = Peer(stack, root, binary, "desktop", native=True)
     peer = Peer(stack, root, binary, "headless")
+    desktop = Peer(stack, root, binary, "desktop", native=True)
     desktop.pair(peer)
+    assert desktop("read") is None and peer("read") is None
     copy_sample()
     assert matches(b"Cliport native sample"), "The host did not retain the sample text"
     try:
@@ -46,7 +47,20 @@ def run(binary, root, stack):
     assert desktop("status")["sent"] == 1
     desktop.stop()
     peer.stop()
-    print("Native clipboard send, receive and echo suppression passed on", platform.system())
+
+    # The startup selection is private. Explicitly copying that exact text
+    # again after pairing must count as a new user action on these platforms.
+    copy_sample()
+    second = Peer(stack, root, binary, "second", native=True)
+    target = Peer(stack, root, binary, "target")
+    second.pair(target)
+    assert second("read") is None and target("read") is None
+    copy_sample()
+    wait(lambda: (target("read") or {}).get("text", "").strip() == "Cliport native sample")
+    wait(lambda: second("status")["sent"] == 1)
+    second.stop()
+    target.stop()
+    print("Native first copy, startup privacy, receive and echo suppression passed on", platform.system())
 
 
 if __name__ == "__main__":

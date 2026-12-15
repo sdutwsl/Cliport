@@ -7,7 +7,8 @@ use arboard::{Clipboard, ImageData};
 use cliport_core::{Content, Engine};
 use cliport_protocol::{Clip, HTML, Item, MAX_IMAGE, PNG, TEXT};
 use image::{ImageEncoder, ImageReader, codecs::png::PngEncoder};
-use std::{borrow::Cow, io::Cursor};
+use std::{borrow::Cow, io::Cursor, sync::Arc};
+use tokio::sync::Notify;
 
 pub trait ClipboardAdapter {
     fn snapshot(&mut self) -> Result<Option<Content>>;
@@ -137,9 +138,25 @@ fn fingerprint(content: &Content) -> blake3::Hash {
     }
 }
 
+fn baseline(
+    monitor: &mut monitor::Monitor,
+    board: &mut impl ClipboardAdapter,
+) -> Result<Option<Content>> {
+    if monitor.mark_current() {
+        Ok(None)
+    } else {
+        board.snapshot()
+    }
+}
+
 /// Read and write on the same worker, including the read-back after a native
 /// conversion. This handles HTML decoration and PNG re-encoding by the OS.
-pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<()> {
+pub async fn run(
+    engine: Engine,
+    share_files: bool,
+    text_only: bool,
+    ready: Arc<Notify>,
+) -> Result<()> {
     let mut changes = engine.subscribe();
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -148,11 +165,12 @@ pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<(
         let first = if engine.paused() {
             None
         } else {
-            board.snapshot().ok()
+            baseline(&mut monitor, &mut board).ok()
         };
         let mut resample = first.is_none();
         let mut retry = resample && !engine.paused();
         let mut previous = first.flatten().as_ref().map(fingerprint);
+        ready.notify_one();
         loop {
             let changed = runtime.block_on(async {
                 tokio::select! {
@@ -171,15 +189,18 @@ pub async fn run(engine: Engine, share_files: bool, text_only: bool) -> Result<(
             if changed {
                 // A resume notification carries None. Sample its baseline immediately,
                 // even on an idle clipboard, so the next copy will be recognized.
-                if let Some(value) = changes.borrow_and_update().clone()
-                    && let Err(e) = board.apply(&value.content)
-                {
-                    engine.warn(format!("clipboard write failed: {e}"));
-                    resample = true;
-                    retry = true;
-                    continue;
-                }
-                let readback = board.snapshot().ok();
+                let update = changes.borrow_and_update().clone();
+                let readback = if let Some(value) = update {
+                    if let Err(e) = board.apply(&value.content) {
+                        engine.warn(format!("clipboard write failed: {e}"));
+                        resample = true;
+                        retry = true;
+                        continue;
+                    }
+                    board.snapshot().ok()
+                } else {
+                    baseline(&mut monitor, &mut board).ok()
+                };
                 resample = readback.is_none();
                 retry = resample;
                 previous = readback.flatten().as_ref().map(fingerprint);

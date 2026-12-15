@@ -190,6 +190,20 @@ impl Monitor {
         Self::Timer
     }
 
+    /// A native sequence number is enough to ignore the existing selection.
+    /// Mark it even when reading the clipboard itself would fail or prompt.
+    pub fn mark_current(&mut self) -> bool {
+        match self {
+            #[cfg(any(target_os = "macos", windows))]
+            Self::Counter(previous) => {
+                *previous = counter();
+                true
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            _ => false,
+        }
+    }
+
     pub async fn wait(&mut self, retry: bool) {
         if retry {
             sleep(Duration::from_millis(400)).await;

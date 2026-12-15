@@ -2,7 +2,8 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use cliport_core::{Config, Engine, Request, ipc};
 use directories::ProjectDirs;
-use std::{io::Read, net::SocketAddr, path::PathBuf};
+use std::{io::Read, net::SocketAddr, path::PathBuf, sync::Arc};
+use tokio::sync::Notify;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -144,10 +145,19 @@ async fn main() -> Result<()> {
                 ..Config::default()
             })
             .await?;
-            tracing::info!(id=%engine.id(),port=engine.port(),"Cliport started");
+            let ready = Arc::new(Notify::new());
+            // A client may pair and copy as soon as the control socket opens.
+            // Establish the native baseline first so that copy is not lost.
+            let control = async {
+                if !headless {
+                    ready.notified().await;
+                }
+                tracing::info!(id=%engine.id(),port=engine.port(),"Cliport started");
+                ipc::serve(engine.clone()).await
+            };
             let result = tokio::select! {
-                r = ipc::serve(engine.clone()) => r,
-                r = cliport_desktop::run(engine.clone(),share_files,text_only), if !headless => r,
+                r = control => r,
+                r = cliport_desktop::run(engine.clone(),share_files,text_only,ready.clone()), if !headless => r,
                 r = tokio::signal::ctrl_c() => r.map_err(Into::into),
             };
             engine.close().await;
