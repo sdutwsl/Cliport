@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/actions/native/**']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/actions/native/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -93,7 +93,9 @@ jobs:
         env:
           DAEMON: ${{ steps.package.outputs.daemon }}
         shell: bash
-        run: python3 tests/peers.py --bin "$DAEMON"
+        run: |
+          python3 tests/peers.py --bin "$DAEMON"
+          python3 tests/supervision.py --bin "$DAEMON"
       - if: runner.os != 'Linux' && runner.environment == 'github-hosted'
         name: Verify native text sync on a disposable hosted desktop
         env:
@@ -101,7 +103,7 @@ jobs:
         shell: bash
         run: python3 tests/hosted_desktop.py --bin "$DAEMON"
       - if: runner.os == 'Linux'
-        name: Launch the bundled GUI and daemon on a private display
+        name: Verify X-to-tray, menu actions, hidden sync and exit on a private display
         run: python3 tests/bundle.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

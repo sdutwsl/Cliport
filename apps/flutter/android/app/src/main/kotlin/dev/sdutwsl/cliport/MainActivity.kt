@@ -1,11 +1,14 @@
 package dev.sdutwsl.cliport
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import java.io.File
 import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
+import android.content.pm.PackageManager
+import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -70,14 +73,24 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        SyncService.resumed = true
+        SyncService.restoreIfNeeded(applicationContext)
         val wifi = applicationContext.getSystemService(WifiManager::class.java)
-        multicast = wifi?.createMulticastLock("Cliport:mDNS")?.apply { acquire() }
+        multicast = runCatching {
+            wifi?.createMulticastLock("Cliport:activity")?.apply { acquire() }
+        }.getOrNull()
     }
 
     override fun onPause() {
+        SyncService.resumed = false
         multicast?.let { if (it.isHeld) it.release() }
         multicast = null
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) SyncService.releaseIfIdle(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -90,6 +103,21 @@ class MainActivity : FlutterActivity() {
         MethodChannel(engine.dartExecutor.binaryMessenger, "dev.sdutwsl.cliport/share")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "backgroundState" -> result.success(SyncService.state(this))
+                    "setBackground" -> {
+                        val enable = call.argument<Boolean>("enabled") == true
+                        try {
+                            SyncService.setEnabled(this, enable)
+                            if (enable && call.argument<Boolean>("requestPermission") == true &&
+                                Build.VERSION.SDK_INT >= 33 &&
+                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4403)
+                            }
+                            result.success(null)
+                        } catch (_: Exception) {
+                            result.error("service", "请在前台打开 Cliport 后重新启用后台连接", null)
+                        }
+                    }
                     "takeText" -> {
                         val text = if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
                             intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()

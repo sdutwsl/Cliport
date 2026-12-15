@@ -277,12 +277,16 @@ class Settings extends StatefulWidget {
   final Json state;
   final Future<void> Function(Json) onSave;
   final Future<void> Function() onClear;
+  final bool tray;
+  final Future<void> Function()? onQuit;
   const Settings({
     super.key,
     required this.client,
     required this.state,
     required this.onSave,
     required this.onClear,
+    required this.tray,
+    this.onQuit,
   });
   @override
   State<Settings> createState() => _SettingsState();
@@ -305,6 +309,10 @@ class _SettingsState extends State<Settings> {
   };
   final form = GlobalKey<FormState>();
 
+  void save() {
+    if (form.currentState!.validate()) widget.onSave(options);
+  }
+
   Widget toggle(String key, String title, String description) =>
       SwitchListTile.adaptive(
         contentPadding: EdgeInsets.zero,
@@ -320,8 +328,64 @@ class _SettingsState extends State<Settings> {
     child: ListView(
       padding: pageInsets(context),
       children: [
-        const Text('同步设置', style: titleStyle),
+        Row(
+          children: [
+            const Expanded(child: Text('同步设置', style: titleStyle)),
+            FilledButton(onPressed: save, child: const Text('保存')),
+          ],
+        ),
         const SizedBox(height: 22),
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('后台运行', style: sectionStyle),
+              const SizedBox(height: 8),
+              if (desktop) ...[
+                toggle(
+                  'close_to_tray',
+                  '点 × 隐藏到托盘',
+                  widget.tray
+                      ? '同步继续运行。可从托盘或再次启动 Cliport 打开窗口。关闭此项后，点 × 会停止同步并退出。'
+                      : '未能创建托盘时，点 × 将最小化窗口。关闭此项后，点 × 会停止同步并退出。',
+                ),
+                toggle('start_at_login', '登录时自动启动', '仅为当前用户添加启动项，登录后在后台运行。'),
+                toggle(
+                  'auto_recover',
+                  '同步服务异常退出后自动恢复',
+                  '短时间内最多重试 4 次。手动停止后不会重启。',
+                ),
+                if (widget.onQuit != null)
+                  TextButton.icon(
+                    onPressed: widget.onQuit,
+                    icon: const Icon(Icons.power_settings_new),
+                    label: const Text('停止同步并退出'),
+                  ),
+              ],
+              if (Platform.isAndroid) ...[
+                Text(serviceDescription(widget.state), style: detailStyle),
+                toggle(
+                  'background',
+                  '后台保持连接',
+                  '通过前台服务保持设备连接，支持从通知栏暂停和停止。后台不会读取剪贴板。',
+                ),
+                if (options['background'] == true)
+                  toggle(
+                    'background_text',
+                    '在后台写入收到的文本',
+                    '允许已配对设备覆盖本机剪贴板。关闭后，回到应用才会写入。',
+                  ),
+              ],
+              if (Platform.isIOS)
+                toggle(
+                  'finish_sends',
+                  '切换应用后完成发送',
+                  '仅为已开始的发送申请有限的后台时间。回到前台后恢复接收和写入。',
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         Panel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -434,12 +498,7 @@ class _SettingsState extends State<Settings> {
         const SizedBox(height: 20),
         Align(
           alignment: Alignment.centerLeft,
-          child: FilledButton(
-            onPressed: () {
-              if (form.currentState!.validate()) widget.onSave(options);
-            },
-            child: const Text('保存并重启同步服务'),
-          ),
+          child: FilledButton(onPressed: save, child: const Text('保存设置')),
         ),
       ],
     ),

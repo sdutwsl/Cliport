@@ -37,7 +37,7 @@ pkgs.stdenvNoCC.mkDerivation {
     addAutoPatchelfSearchPath "$out/share/cliport/lib"
     addAutoPatchelfSearchPath "${pkgs.jre_minimal}/lib"
     makeWrapper "$out/share/cliport/cliport" "$out/bin/cliport" \
-      --set CLIPORT_BIN "$out/bin/cliport-daemon" "''${gappsWrapperArgs[@]}"
+      --set CLIPORT_UI "$out/bin/cliport" --set CLIPORT_BIN "$out/bin/cliport-daemon" "''${gappsWrapperArgs[@]}"
   '';
   meta.mainProgram = "cliport";
 }

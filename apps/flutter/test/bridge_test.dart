@@ -100,14 +100,33 @@ void main() {
       final ack = await mobile({'op': 'send', 'text': '来自手机 🧋'}) as Json;
       expect(ack['delivered'], 1);
       expect((await remote({'op': 'read'}))['text'], '来自手机 🧋');
+      final before = await mobile({'op': 'status'}) as Json;
+      final wake = mobile({
+        'op': 'wait_for_change',
+        'revision': before['revision'],
+        'paused': false,
+      });
       await remote({'op': 'send', 'text': '你好，桌面'});
+      final received = await wake.timeout(const Duration(seconds: 5)) as Json;
+      expect(received['revision'], startsWith("${other['id']}/"));
+      expect(received['received'], 1);
+      await mobile({'op': 'network_changed'});
       expect((await mobile({'op': 'read'}))['text'], '你好，桌面');
       await expectLater(
         mobile({'op': 'send', 'text': '123456'}),
         throwsStateError,
       );
       expect(await mobile({'op': 'history'}), isEmpty);
+      final paused = mobile({
+        'op': 'wait_for_change',
+        'revision': received['revision'],
+        'paused': false,
+      });
       await mobile({'op': 'pause', 'paused': true});
+      expect(
+        (await paused.timeout(const Duration(seconds: 5)))['paused'],
+        true,
+      );
       // A settings change can stop and immediately restart the same profile.
       // Do not wait for the old peer's network tasks to be dropped.
       for (var restart = 0; restart < 5; restart++) {

@@ -21,7 +21,7 @@ pkgs.flutter.buildFlutterApplication {
     install -Dm644 assets/mark.png "$out/share/icons/hicolor/128x128/apps/cliport.png"
   '';
   # Use the exact same daemon package as the CLI. Neither binary starts at build time.
-  extraWrapProgramArgs = "--set CLIPORT_BIN ${cliport}/bin/cliport";
+  extraWrapProgramArgs = "--set CLIPORT_UI $out/bin/cliport-ui --set CLIPORT_BIN ${cliport}/bin/cliport";
   postFixup = ''
     ln -s ${cliport}/bin/cliport "$out/bin/cliport-daemon"
   '';

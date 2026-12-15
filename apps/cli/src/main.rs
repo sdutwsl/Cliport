@@ -23,6 +23,9 @@ struct Cli {
 enum Command {
     /// Keep the native clipboard and authenticated local control server running.
     Daemon {
+        /// Recover from unexpected exits. A normal stop is always final.
+        #[arg(long)]
+        supervise: bool,
         #[arg(long, env = "CLIPORT_NAME")]
         name: Option<String>,
         /// UDP port, zero picks an available port.
@@ -99,6 +102,49 @@ fn input(limit: usize) -> Result<String> {
     Ok(text)
 }
 
+/// Wait on the child rather than polling its status. Only retry an instance
+/// which actually opened its own control socket. In particular, launching a
+/// second UI cannot leave a second supervisor waiting to take over the profile.
+fn supervise(dir: &std::path::Path) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(
+        std::env::args_os()
+            .skip(1)
+            .filter(|arg| arg != "--supervise"),
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let control = dir.join("control");
+    let mut failures = 0;
+    loop {
+        let previous = std::fs::read(&control).ok();
+        let started = Instant::now();
+        let status = command.status()?;
+        if status.success() {
+            return Ok(());
+        }
+        if started.elapsed() >= Duration::from_secs(60) {
+            failures = 0;
+        }
+        let current = std::fs::read(&control).ok();
+        ensure!(
+            current.is_some() && current != previous && failures < 4,
+            "daemon exited ({status})"
+        );
+        let delay = 1 << failures;
+        tracing::warn!(%status, delay, "daemon exited unexpectedly, restarting");
+        std::thread::sleep(Duration::from_secs(delay));
+        if std::fs::read(&control).ok() != current {
+            return Ok(());
+        }
+        failures += 1;
+    }
+}
+
 #[tokio::main(worker_threads = 3)]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -117,6 +163,7 @@ async fn main() -> Result<()> {
         .context("cannot locate data directory")?;
     let request = match cli.command {
         Command::Daemon {
+            supervise: restart,
             name,
             port,
             headless,
@@ -127,6 +174,9 @@ async fn main() -> Result<()> {
             share_files,
             text_only,
         } => {
+            if restart {
+                return supervise(&dir);
+            }
             let name = name
                 .or_else(|| std::env::var("HOSTNAME").ok())
                 .or_else(|| std::env::var("COMPUTERNAME").ok())

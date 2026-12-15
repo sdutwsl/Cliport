@@ -7,29 +7,17 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
-import java.io.File
 import java.util.concurrent.Executors
-
-internal object KeyboardBridge {
-    init { System.loadLibrary("cliport_ffi") }
-    external fun invoke(payload: String): String
-}
 
 /** User-selected clipboard panel. No key events or text from the host field are read. */
 class ClipKeyboard : InputMethodService() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
 
-    private fun request(cmd: JSONObject): JSONObject {
-        val response = JSONObject(KeyboardBridge.invoke(cmd.toString()))
-        if (response.has("error")) throw IllegalStateException(response.getString("error"))
-        return response.optJSONObject("result") ?: JSONObject()
-    }
-
     private fun runCommand(cmd: JSONObject, done: (JSONObject) -> Unit) {
         worker.execute {
             try {
-                val result = request(cmd)
+                val result = KeyboardBridge.request(cmd)
                 status.post { if (isInputViewShown) done(result) }
             } catch (_: Exception) {
                 status.post { status.text = "请打开 Cliport 检查连接，或确认内容未被过滤" }
@@ -75,12 +63,7 @@ class ClipKeyboard : InputMethodService() {
         button("切换输入法") {
             getSystemService(InputMethodManager::class.java)?.showInputMethodPicker()
         }
-        val prefs = File(filesDir, "preferences.json")
-        val config = runCatching { JSONObject(prefs.readText()) }.getOrElse { JSONObject() }
-        config.put("dir", File(filesDir,"profile").path)
-            .put("platform","Android")
-        if (!config.has("text_only")) config.put("text_only", true)
-        runCommand(JSONObject().put("op","start").put("config",config)) {
+        runCommand(KeyboardBridge.start(this)) {
             status.text = "Cliport · ${it.optString("name")}"
         }
         return panel

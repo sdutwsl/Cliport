@@ -7,42 +7,50 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'client.dart';
+import 'desktop.dart';
 import 'visual.dart';
 
 part 'devices.dart';
 part 'controls.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final background =
+      args.contains('--background') ||
+      Platform.environment['CLIPORT_START_HIDDEN'] == '1';
   if (desktop) {
+    if (!await DesktopInstance.acquire(background: background)) exit(0);
     await windowManager.ensureInitialized();
+    await windowManager.setPreventClose(true);
     await windowManager.setMinimumSize(const Size(430, 520));
     await windowManager.setTitle('Cliport');
   }
-  runApp(Cliport(client: NativeClient()));
+  runApp(Cliport(client: NativeClient(), background: background));
 }
 
 class Cliport extends StatelessWidget {
   final Client client;
-  const Cliport({super.key, required this.client});
+  final bool background;
+  const Cliport({super.key, required this.client, this.background = false});
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'Cliport',
     theme: cliportTheme(),
-    home: Dashboard(client: client),
+    home: Dashboard(client: client, background: background),
   );
 }
 
 class Dashboard extends StatefulWidget {
   final Client client;
-  const Dashboard({super.key, required this.client});
+  final bool background;
+  const Dashboard({super.key, required this.client, this.background = false});
   @override
   State<Dashboard> createState() => _DashboardState();
 }
 
 class _DashboardState extends State<Dashboard>
-    with WidgetsBindingObserver, TrayListener {
+    with WidgetsBindingObserver, TrayListener, WindowListener {
   late final Client client = widget.client;
   final draft = TextEditingController();
   Json? state;
@@ -55,6 +63,10 @@ class _DashboardState extends State<Dashboard>
   bool ready = false;
   bool sending = false;
   bool tray = false;
+  bool hidden = false;
+  bool quitting = false;
+  bool get nativeDesktop => desktop && client is NativeClient;
+  StreamSubscription<void>? activations;
   int tab = 0;
   Timer? timer;
   List<Json> history = [];
@@ -74,12 +86,19 @@ class _DashboardState extends State<Dashboard>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (nativeDesktop) {
+      windowManager.addListener(this);
+      activations = DesktopInstance.activations.listen((_) => showWindow());
+      unawaited(setupTray());
+    }
     unawaited(connect());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (nativeDesktop) windowManager.removeListener(this);
+    activations?.cancel();
     if (tray) trayManager.removeListener(this);
     timer?.cancel();
     draft.dispose();
@@ -94,7 +113,7 @@ class _DashboardState extends State<Dashboard>
   }
 
   Future<void> setupTray() async {
-    if (!desktop || tray || client is! NativeClient) return;
+    if (!nativeDesktop || tray) return;
     try {
       await trayManager.setIcon(
         Platform.isWindows ? 'assets/tray.ico' : 'assets/tray.png',
@@ -105,22 +124,92 @@ class _DashboardState extends State<Dashboard>
             MenuItem(key: 'open', label: '显示 Cliport'),
             MenuItem(key: 'pause', label: '暂停 / 继续同步'),
             MenuItem.separator(),
-            MenuItem(key: 'close', label: '关闭窗口，保留同步'),
+            MenuItem(key: 'close', label: '隐藏到托盘'),
             MenuItem(key: 'quit', label: '停止同步并退出'),
           ],
         ),
       );
+      if (!mounted || quitting) return;
       trayManager.addListener(this);
-      tray = true;
+      setState(() => tray = true);
+      if (widget.background) await hideWindow();
     } on Exception {
-      // Window controls remain available when the desktop does not expose a tray.
+      // Without a tray, keep a taskbar entry so X cannot strand the user.
+      if (widget.background) {
+        await windowManager.show();
+        await windowManager.minimize();
+      }
     }
   }
 
   @override
-  void onTrayIconMouseDown() async {
+  void onWindowClose() {
+    if (quitting) return;
+    if (client.options['close_to_tray'] == false) {
+      unawaited(quit());
+    } else {
+      unawaited(hideWindow());
+    }
+  }
+
+  Future<void> hideWindow() async {
+    if (quitting) return;
+    if (!tray) return windowManager.minimize();
+    hidden = true;
+    timer?.cancel();
+    await windowManager.hide();
+  }
+
+  void startPolling() {
+    timer?.cancel();
+    if (!ready || hidden || quitting) return;
+    timer = Timer.periodic(
+      Duration(milliseconds: desktop ? 1800 : 1000),
+      (_) => refresh(),
+    );
+  }
+
+  void resumeWindow() {
+    if (!hidden || quitting) return;
+    hidden = false;
+    startPolling();
+    unawaited(refresh());
+  }
+
+  @override
+  void onWindowFocus() => resumeWindow();
+
+  Future<void> showWindow() async {
+    if (quitting) return;
     await windowManager.show();
+    if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.focus();
+    resumeWindow();
+  }
+
+  @override
+  void onTrayIconMouseDown() => unawaited(showWindow());
+
+  Future<void> quit() async {
+    if (quitting || !nativeDesktop) return;
+    quitting = true;
+    timer?.cancel();
+    try {
+      await client.command({'op': 'stop'});
+    } catch (e) {
+      if (ready && problem == null) {
+        quitting = false;
+        await showWindow();
+        startPolling();
+        await refresh();
+        notice('无法停止同步服务。$e');
+        return;
+      }
+    }
+    if (tray) await trayManager.destroy();
+    await DesktopInstance.release();
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
   }
 
   @override
@@ -134,14 +223,21 @@ class _DashboardState extends State<Dashboard>
       case 'open':
         onTrayIconMouseDown();
       case 'pause':
-        await act({'op': 'pause', 'paused': !paused});
+        try {
+          final current = await client.command({'op': 'status'}) as Json;
+          await client.command({
+            'op': 'pause',
+            'paused': current['paused'] != true,
+          });
+          await refresh();
+        } catch (e) {
+          await showWindow();
+          notice(e.toString());
+        }
       case 'close':
-        await windowManager.hide();
+        await hideWindow();
       case 'quit':
-        timer?.cancel();
-        await client.command({'op': 'stop'});
-        await trayManager.destroy();
-        await windowManager.destroy();
+        await quit();
     }
   }
 
@@ -158,14 +254,10 @@ class _DashboardState extends State<Dashboard>
       if (!mounted) return;
       ready = true;
       baseline = null;
-      applied = null;
+      if (options == null) applied = null;
       await refresh();
       if (!mounted) return;
-      timer = Timer.periodic(
-        Duration(milliseconds: desktop ? 1800 : 1000),
-        (_) => refresh(),
-      );
-      await setupTray();
+      startPolling();
     } catch (e) {
       if (mounted) setState(() => problem = e.toString());
     }
@@ -218,6 +310,15 @@ class _DashboardState extends State<Dashboard>
       return;
     }
     final revision = current['revision'] as String?;
+    if (Platform.isAndroid &&
+        revision != null &&
+        current['background']?['applied'] == revision &&
+        applied != revision) {
+      // The service already wrote this revision. A user may have copied
+      // something unrelated since then, so never write it twice on resume.
+      applied = revision;
+      baseline = null;
+    }
     if (revision != null &&
         revision != applied &&
         !revision.startsWith("${current['id']}/")) {
@@ -339,6 +440,8 @@ class _DashboardState extends State<Dashboard>
               key: ValueKey(state!['id']),
               client: client,
               state: state!,
+              tray: tray,
+              onQuit: nativeDesktop ? quit : null,
               onSave: (options) async {
                 setState(() {
                   state = null;
@@ -347,6 +450,7 @@ class _DashboardState extends State<Dashboard>
                   tab = 0;
                 });
                 await connect(options);
+                if (problem == null && mounted) notice('设置已保存');
               },
               onClear: () async {
                 if (await act({'op': 'clear_history'}) != null) {

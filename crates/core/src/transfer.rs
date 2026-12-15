@@ -197,7 +197,7 @@ impl Engine {
         let start = {
             let s = self.state();
             (!s.paused).then(|| Publication {
-                sessions: s.online.values().cloned().collect(),
+                sessions: s.online.values().map(|s| s.connection.clone()).collect(),
                 winner: s.winner.clone(),
                 epoch: self.0.pause_epoch.subscribe(),
             })
@@ -265,7 +265,7 @@ impl Engine {
                 .state()
                 .online
                 .get(&peer.remote_id().to_string())
-                .is_some_and(|c| c.stable_id() == peer.stable_id())
+                .is_some_and(|c| c.connection.stable_id() == peer.stable_id())
             {
                 continue;
             }
@@ -309,7 +309,7 @@ impl Engine {
             ensure!(
                 s.online
                     .get(&id)
-                    .is_some_and(|c| c.stable_id() == conn.stable_id()),
+                    .is_some_and(|c| c.connection.stable_id() == conn.stable_id()),
                 "revoked"
             );
             s.clock = s.clock.max(hint.clock);
@@ -365,7 +365,7 @@ impl Engine {
             !s.paused
                 && s.online
                     .get(&id)
-                    .is_some_and(|c| c.stable_id() == conn.stable_id())
+                    .is_some_and(|c| c.connection.stable_id() == conn.stable_id())
                 && (clock, id.as_str()) > (s.winner.0, s.winner.1.as_str())
                 && clock > 0
                 && super::plausible_clock(clock)

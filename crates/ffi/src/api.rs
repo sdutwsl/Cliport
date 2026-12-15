@@ -39,5 +39,24 @@ async fn dispatch(payload: String) -> Result<Value> {
     }
     let engine = slot.as_ref().context("engine not started")?.clone();
     drop(slot);
+    if command["op"] == "network_changed" {
+        engine.network_changed().await;
+        return Ok(json!({"ok":true}));
+    }
+    if command["op"] == "wait_for_change" {
+        // Subscribe before reading so a delivery during the handoff from the
+        // UI to the system service is never lost. Never hold ENGINE while idle.
+        let mut changes = engine.subscribe();
+        let status = engine.request(Request::Status).await?;
+        if status["revision"] == command["revision"] && status["paused"] == command["paused"] {
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = engine.stopped() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(20)) => {}
+            }
+            return engine.request(Request::Status).await;
+        }
+        return Ok(status);
+    }
     engine.request(serde_json::from_value(command)?).await
 }

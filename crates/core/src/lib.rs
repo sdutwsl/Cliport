@@ -107,6 +107,7 @@ pub enum Request {
 pub struct Engine(Arc<Inner>);
 
 struct Inner {
+    instance: u64,
     config: Config,
     endpoint: Endpoint,
     port: u16,
@@ -127,13 +128,18 @@ struct Pending {
     session: usize,
 }
 
+struct Session {
+    connection: Connection,
+    instance: u64,
+}
+
 struct State {
     store: Option<Store>,
     trusted: BTreeMap<String, Peer>,
     found: BTreeMap<String, Peer>,
     pending: BTreeMap<String, Pending>,
     dialing: BTreeSet<String>,
-    online: BTreeMap<String, Connection>,
+    online: BTreeMap<String, Session>,
     clock: u64,
     winner: (u64, String),
     latest: Option<Arc<Change>>,
@@ -250,6 +256,7 @@ impl Engine {
             .context("no IPv4 socket")?
             .port();
         let app = Self(Arc::new(Inner {
+            instance: getrandom::u64()?.max(1),
             config,
             endpoint,
             port,
@@ -315,6 +322,12 @@ impl Engine {
     pub fn subscribe(&self) -> watch::Receiver<Option<Arc<Change>>> {
         self.0.changed.subscribe()
     }
+    /// Native mobile network callbacks report handovers which are not
+    /// necessarily visible to the Rust network monitor.
+    pub async fn network_changed(&self) {
+        self.0.endpoint.network_change().await;
+    }
+
     pub fn paused(&self) -> bool {
         self.state().paused
     }
@@ -366,7 +379,7 @@ impl Engine {
             .trusted
             .values()
             .map(|p| {
-                let conn = state.online.get(&p.id);
+                let conn = state.online.get(&p.id).map(|s| &s.connection);
                 let path = conn.and_then(|c| {
                     c.paths()
                         .iter()
@@ -386,7 +399,7 @@ impl Engine {
             .collect();
         json!({
             "id": self.id(), "name":self.0.config.name, "platform": self.0.config.platform,
-            "port": self.port(), "port6":self.port6(), "headless":self.0.config.headless,
+            "pid": std::process::id(), "port": self.port(), "port6":self.port6(), "headless":self.0.config.headless,
             "addresses": self.0.endpoint.addr().ip_addrs().filter(|addr|self.0.relay.is_some() || local_ip(addr.ip())).collect::<Vec<_>>(),
             "mdns":state.mdns, "relay":self.0.config.relay, "paused":state.paused,
             "relay_connected": self.0.endpoint.addr().relay_urls().next().is_some(),
@@ -435,7 +448,7 @@ impl Engine {
                 s.trusted.remove(&id);
                 s.pending.remove(&id);
                 if let Some(conn) = s.online.remove(&id) {
-                    conn.close(1u32.into(), b"revoked");
+                    conn.connection.close(1u32.into(), b"revoked");
                 }
             }
             Request::Pause { paused } => {

@@ -35,7 +35,13 @@ nix run github:sdutwsl/Cliport#gui
 3. 核对两端显示的设备和六位数字。两端都在两分钟内确认后才开始同步。配对码不一致或不认识对方时请选择「拒绝」。
 4. 看到「直连」或「中继」后，复制一段**新文本**试试。移动端可在「发送」页粘贴并发送。可信设备会自动重连，离线内容不会补发。
 
-桌面窗口和同步进程独立运行。关闭窗口后同步仍会继续。可在托盘里暂停或停止，也可用 CLI 控制。请在「设置」中按需开启富文本、图片、文件和本机历史。
+## 后台运行
+
+- **Linux、Windows、macOS** 默认点窗口的 × 隐藏到托盘。用「显示 Cliport」或再次打开应用恢复窗口。托盘可以暂停、继续或「停止同步并退出」。在「设置 → 后台运行」里可关闭点 × 隐藏、开启当前用户登录启动、调整同步服务崩溃恢复。登录启动默认关闭。没有托盘宿主的桌面也可以再次启动应用唤回原窗口。
+- **Android** 在设备页点击「后台运行」，打开「后台保持连接」并保存。看到「后台服务运行中」后再切换应用。服务通过[设备连接前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)运行。允许显示通知后，可从通知栏暂停、继续或关闭后台。需要直接覆盖手机剪贴板时，另行打开「在后台写入收到的文本」。默认回到前台才写入。普通应用受[系统剪贴板读取限制](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data)约束，发送可用分享或输入法面板。强行停止和系统省电管控仍可能中断连接。
+- **iOS** 可在「设置」打开「切换应用后完成发送」。只为正在发送的内容申请[有限的后台执行时间](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app)，接收和写入仍需回到前台。
+
+CLI 可用 `cliport daemon --supervise` 开启异常退出恢复。短时间内最多重试 4 次，`cliport stop` 会同时结束守护和恢复进程。
 
 ## 平台与预览包
 
@@ -45,7 +51,7 @@ nix run github:sdutwsl/Cliport#gui
 | Windows | Win32 剪贴板与独立守护进程 | x86-64 zip，解压后运行 `cliport.exe` |
 | macOS | NSPasteboard 与独立守护进程 | macOS 12 起，Intel 与 Apple Silicon 通用 zip，临时签名，未公证 |
 | HarmonyOS NEXT | ArkUI 前台收取，手动发送或授权后监听文本与 HTML | [ARM64 HAP](apps/ohos/README.md)，未签名，鸿蒙 PC 真机权限与后台行为待验证 |
-| Android | 前台接收，可选前台文本监听、系统分享和手动输入法面板 | ARM64 APK，预览用调试签名 |
+| Android | 可选后台保持连接和接收文本，支持前台监听、分享和输入法面板 | ARM64 APK，预览用调试签名 |
 | iOS | 前台收取，主动粘贴或从分享扩展导入草稿 | [ARM64 设备版 .app](apps/flutter/README.md)，含分享扩展，未签名，需配置 App Group 与相应授权 |
 
 移动端默认仅同步文本。在允许富内容后，可选择 PNG、单个文件，或粘贴带有 HTML 的文本发送。移动系统会限制后台运行和剪贴板读取。支持构建不等于所有设备均可无感后台同步。

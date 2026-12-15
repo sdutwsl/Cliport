@@ -3,6 +3,8 @@ import argparse
 from contextlib import ExitStack
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 import subprocess as sp
 import tempfile
@@ -24,6 +26,21 @@ def run(bundle, root, stack, screenshot):
         assert manifest.is_file()
         env.update(__EGL_VENDOR_LIBRARY_FILENAMES=str(manifest),
                    LIBGL_DRIVERS_PATH=str(Path(mesa) / 'lib/dri'))
+    probe = root / "window"
+    flags = sp.check_output(["pkg-config", "--cflags", "--libs", "x11"], text=True)
+    sp.run(["cc", Path(__file__).with_name("window.c"), "-o", probe, *shlex.split(flags)], check=True)
+    # Expose only the temporary session bus, without host service activation.
+    config = root / "dbus.conf"
+    config.write_text(f"""<busconfig><type>session</type><listen>unix:path={root}/bus</listen>
+        <auth>EXTERNAL</auth><policy context="default">
+        <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+        </policy></busconfig>""")
+    bus = sp.Popen(["dbus-daemon", f"--config-file={config}", "--nofork", "--print-address=1"],
+                   env=env, stdout=sp.PIPE)
+    stack.callback(terminate, bus)
+    address = bus.stdout.readline().decode().strip()
+    assert address.startswith(f"unix:path={root}/bus")
+    env["DBUS_SESSION_BUS_ADDRESS"] = address
     if screenshot:
         support = root / 'data/dev.sdutwsl.cliport'
         support.mkdir(parents=True)
@@ -85,10 +102,80 @@ def run(bundle, root, stack, screenshot):
             third.wait(timeout=10)
             cli(*peer_args,"stop")
             peer.wait(timeout=10)
-        assert window.poll() is None
+        def visible(action="count"):
+            assert window.poll() is None, f'window exited unexpectedly ({window.returncode})'
+            return int(sp.check_output([probe, env['DISPLAY'], action], env=env))
+
+        wait(lambda: visible() == 1)
+        assert visible("close") == 1
+        wait(lambda: visible() == 0)
+        assert cli("status")["pid"] == state["pid"]
+        print("WM_DELETE_WINDOW hid the window and kept the tray process alive", flush=True)
+        sp.run([executable], env=env, check=True, timeout=15)
+        wait(lambda: visible() == 1)
+        assert cli("status")["pid"] == state["pid"]
+        print("Relaunch restored the original window with one daemon", flush=True)
+        def find_tray():
+            names = sp.check_output(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+                                     "--object-path", "/org/freedesktop/DBus", "--method",
+                                     "org.freedesktop.DBus.ListNames"], env=env, text=True)
+            for name in re.findall(r"':1\.\d+'", names):
+                tree = sp.run(["gdbus", "introspect", "--session", "--dest", name.strip("'"),
+                               "--object-path", "/", "--recurse"], env=env, text=True, capture_output=True)
+                match = re.search(r"node (/.*/Menu) \{", tree.stdout)
+                if match:
+                    return name.strip("'"), match[1]
+        destination, menu = wait(find_tray)
+        def tray(method, *args):
+            return sp.check_output(["gdbus", "call", "--session", "--dest", destination, "--object-path", menu,
+                                    "--method", f"com.canonical.dbusmenu.{method}", "--", *args], env=env, text=True)
+        layout = tray("GetLayout", "0", "-1", "[]")
+        def click(label):
+            item = re.search(r"<\((\d+), \{[^}]*'label': <'" + re.escape(label) + "'>", layout)
+            assert item, layout
+            tray("Event", item[1], "clicked", "<0>", "0")
+
+        click("隐藏到托盘")
+        wait(lambda: visible() == 0)
+        click("暂停 / 继续同步")
+        wait(lambda: cli("status")["paused"])
+        click("暂停 / 继续同步")
+        wait(lambda: not cli("status")["paused"])
+
+        args = ["--data-dir", str(root / "hidden-peer")]
+        peer = sp.Popen([binary, *args, "daemon", "--headless", "--no-mdns"], env=env)
+        stack.callback(terminate, peer)
+        other = wait(lambda: cli(*args, "status", check=False))
+        cli(*args, "pair", state["id"], "--address", f'127.0.0.1:{state["port"]}')
+        code = wait(lambda: cli("status")["pending"])[0]["code"]
+        assert code == wait(lambda: cli(*args, "status")["pending"])[0]["code"]
+        cli("approve", other["id"], code)
+        cli(*args, "approve", state["id"], code)
+        wait(lambda: any(p["id"] == other["id"] and p["online"] for p in cli("status")["trusted"]))
+        ack = sp.check_output([binary, *args, "send"], input=b"while hidden", env=env, timeout=12)
+        assert json.loads(ack)["delivered"] == 1
+        wait(lambda: (cli("read") or {}).get('text') == "while hidden")
+        assert visible() == 0
+        click("显示 Cliport")
+        wait(lambda: visible() == 1)
+        print("Tray pause, resume, sync while hidden and restore passed", flush=True)
         terminate(window)
         assert cli("status")['id'] == state['id']
-        print("The GUI launched its bundled daemon and the daemon survived window exit")
+        print("The daemon survived an unexpected GUI exit", flush=True)
+
+        window = sp.Popen([executable, "--background"], env=env)
+        stack.callback(terminate, window)
+        destination, menu = wait(find_tray)
+        layout = tray("GetLayout", "0", "-1", "[]")
+        wait(lambda: visible() == 0)
+        click("显示 Cliport")
+        wait(lambda: visible() == 1)
+        click("停止同步并退出")
+        assert window.wait(timeout=15) == 0
+        wait(lambda: cli("status", check=False) is None)
+        time.sleep(1.2)
+        assert cli("status", check=False) is None
+        print("Background launch and explicit stop without a restart passed", flush=True)
     finally:
         cli("stop", check=False)
         wait(lambda: cli("status", check=False) is None)

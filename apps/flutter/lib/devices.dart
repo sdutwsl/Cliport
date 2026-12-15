@@ -23,6 +23,23 @@ EdgeInsets pageInsets(BuildContext context) {
   );
 }
 
+String serviceDescription(Json state) {
+  final service = state['background'] as Json? ?? {};
+  final enabled = service['enabled'] == true;
+  return [
+    if (service['running'] == true)
+      '后台服务运行中'
+    else if (enabled)
+      '后台服务未运行，请在前台重新保存设置'
+    else
+      '仅前台连接，切换应用后会断开',
+    if (service['warning'] is String) service['warning'],
+    if (enabled && service['notifications'] == false) '未允许显示通知，可在应用内关闭后台',
+    if (enabled && service['restricted'] == true) '系统已限制此应用的后台活动',
+    if (enabled && service['powerSave'] == true) '省电模式可能延迟连接',
+  ].join(' · ');
+}
+
 extension _Devices on _DashboardState {
   Widget devicesPage() {
     final pending = devices('pending');
@@ -148,6 +165,20 @@ extension _Devices on _DashboardState {
               );
             },
           ),
+          if (Platform.isAndroid)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                state!['background']?['running'] == true
+                    ? Icons.sync_rounded
+                    : Icons.sync_disabled_rounded,
+                color: teal,
+              ),
+              title: const Text('后台运行'),
+              subtitle: Text(serviceDescription(state!), style: detailStyle),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => go(2),
+            ),
           if (state!['warning'] != null)
             Padding(
               padding: const EdgeInsets.only(top: 14),

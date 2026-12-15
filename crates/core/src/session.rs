@@ -129,11 +129,7 @@ impl Engine {
     pub(super) async fn reconnect(self) {
         let mut tick = 0u64;
         loop {
-            tokio::select! {
-                _ = self.stopped() => return,
-                _ = sleep(Duration::from_secs(3)) => {}
-            }
-            tick += 1;
+            // Try all stored addresses immediately on process restoration.
             let ids: Vec<_> = {
                 let s = self.state();
                 s.trusted
@@ -148,6 +144,11 @@ impl Engine {
                     let _ = self.dial(&id, None, false);
                 }
             }
+            tokio::select! {
+                _ = self.stopped() => return,
+                _ = sleep(Duration::from_secs(3)) => {}
+            }
+            tick += 1;
         }
     }
 
@@ -274,7 +275,10 @@ impl Engine {
         if s.pending.get(&id).is_some_and(|p| p.session == sid) {
             s.pending.remove(&id);
         }
-        if s.online.get(&id).is_some_and(|c| c.stable_id() == sid) {
+        if s.online
+            .get(&id)
+            .is_some_and(|c| c.connection.stable_id() == sid)
+        {
             s.online.remove(&id);
         }
         conn.close(0u32.into(), b"session ended");
@@ -294,6 +298,7 @@ impl Engine {
             port: self.port().into(),
             port6: self.port6().unwrap_or(0).into(),
             pair: outgoing == Some(true),
+            instance: self.0.instance,
             clock: self.state().clock,
         };
         let (mut tx, mut rx, hello) = timeout(HANDSHAKE, async {
@@ -407,14 +412,28 @@ impl Engine {
         }
         // Resolve simultaneous reconnects identically at both ends.
         if let Some(old) = s.online.get(&id) {
-            ensure!(outgoing.is_some() == (self.id() < id), "duplicate session");
-            old.close(0u32.into(), b"duplicate");
+            // A sticky mobile service or desktop worker may have restarted
+            // before QUIC timed out the old connection. Only break ties by
+            // identity when both connections are from the same process.
+            let restarted =
+                old.instance != 0 && hello.instance != 0 && old.instance != hello.instance;
+            ensure!(
+                restarted || outgoing.is_some() == (self.id() < id),
+                "duplicate session"
+            );
+            old.connection.close(0u32.into(), b"duplicate");
         }
         s.store()?.trust(&peer)?;
         s.clock = s.clock.max(hello.clock);
         self.0.hints.send_replace(s.clock);
         s.trusted.insert(id.clone(), peer);
-        s.online.insert(id, conn.clone());
+        s.online.insert(
+            id,
+            super::Session {
+                connection: conn.clone(),
+                instance: hello.instance,
+            },
+        );
         s.warning = None;
         Ok(())
     }

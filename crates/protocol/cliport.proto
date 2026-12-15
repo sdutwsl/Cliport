@@ -9,6 +9,8 @@ message Hello {
   bool pair = 4;
   uint64 clock = 5;
   uint32 port6 = 6;
+  // Random per engine start. Older clients leave it at zero.
+  fixed64 instance = 7;
 }
 
 message Decision { bool accepted = 1; }

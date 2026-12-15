@@ -96,6 +96,29 @@ void main() {
     });
   }
 
+  testWidgets('background options are saved only after an explicit action', (
+    tester,
+  ) async {
+    final client = Demo();
+    client.options['close_to_tray'] = true;
+    client.options['start_at_login'] = false;
+    await tester.pumpWidget(Cliport(client: client));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('后台运行'), findsOneWidget);
+    await tester.tap(find.text('点 × 隐藏到托盘'));
+    await tester.tap(find.text('登录时自动启动'));
+    await tester.pumpAndSettle();
+    expect(client.options['start_at_login'], isFalse);
+    expect(client.options['close_to_tray'], isTrue);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(client.options['start_at_login'], isTrue);
+    expect(client.options['close_to_tray'], isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('pause blocks sends and resuming preserves the draft', (
     tester,
   ) async {

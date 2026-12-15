@@ -4,16 +4,41 @@ import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var nextSendID = 0
+  private var sends: [Int: UIBackgroundTaskIdentifier] = [:]
+
+  private func endSend(_ id: Int) {
+    guard let task = sends.removeValue(forKey: id) else { return }
+    UIApplication.shared.endBackgroundTask(task)
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "CliportShare") else { return }
     let channel = FlutterMethodChannel(name: "dev.sdutwsl.cliport/share", binaryMessenger: registrar.messenger())
-    channel.setMethodCallHandler { call, result in
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { result(nil); return }
+      // Completion can arrive after the scene lost focus, including after
+      // expiration. Ending the same token twice is harmless.
+      if call.method == "endSend", let id = call.arguments as? Int {
+        self.endSend(id)
+        result(nil)
+        return
+      }
       guard UIApplication.shared.applicationState == .active else {
         result(FlutterError(code: "inactive", message: "请切回 Cliport", details: nil))
         return
       }
       switch call.method {
+      case "beginSend":
+        self.nextSendID += 1
+        let id = self.nextSendID
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Cliport send") { [weak self] in
+          self?.endSend(id)
+        }
+        guard task != .invalid else { result(nil); return }
+        self.sends[id] = task
+        result(id)
       case "takeText":
         guard let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.dev.sdutwsl.cliport")
         else { result(nil); return }
