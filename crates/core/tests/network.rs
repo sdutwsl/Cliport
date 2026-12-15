@@ -94,6 +94,15 @@ async fn pairing_sync_reconnect_and_revocation() -> Result<()> {
     })
     .await?;
     online(&a, &b).await?;
+    for (local, other) in [(&a, &b), (&b, &a)] {
+        let status = local.request(Status).await?;
+        let route: std::net::SocketAddr = status["trusted"][0]["address"]
+            .as_str()
+            .expect("a direct pairing must retain a route without mDNS")
+            .parse()?;
+        let field = if route.is_ipv4() { "port" } else { "port6" };
+        assert_eq!(other.request(Status).await?[field], route.port());
+    }
     assert!(b.request(Read).await?.is_null());
     assert_eq!(
         a.request(Send {

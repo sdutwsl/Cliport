@@ -49,6 +49,26 @@ fn routes(state: &super::State, id: &str) -> Vec<SocketAddr> {
     candidates
 }
 
+// QUIC may migrate to a different interface during pairing. Only persist a
+// LAN address, but retain the original route if the selected path is outside
+// our LAN scope (for example, a VPN interface).
+fn reconnect_address(
+    selected: Option<SocketAddr>,
+    initial: Option<SocketAddr>,
+    hello: &Hello,
+) -> Option<SocketAddr> {
+    let mut addr = selected
+        .into_iter()
+        .chain(initial)
+        .find(|a| local_ip(a.ip()))?;
+    if addr.is_ipv4() {
+        addr.set_port(hello.port as u16);
+    } else if hello.port6 != 0 {
+        addr.set_port(hello.port6 as u16);
+    }
+    Some(addr)
+}
+
 impl Engine {
     pub(super) async fn listen(self) {
         while let Some(incoming) = self.0.endpoint.accept().await {
@@ -58,7 +78,10 @@ impl Engine {
                 }
                 IncomingAddr::Relay { url, .. } if Some(&url) == self.0.relay.as_ref() => None,
                 _ => {
-                    incoming.refuse();
+                    // Iroh can race several paths for the same connection.
+                    // A refusal on a disallowed path would also abort the
+                    // concurrent LAN handshake. Drop only this attempt.
+                    incoming.ignore();
                     continue;
                 }
             };
@@ -276,7 +299,7 @@ impl Engine {
             Ok::<_, anyhow::Error>((tx, rx, hello))
         })
         .await??;
-        let address = conn
+        let selected = conn
             .paths()
             .iter()
             .find(|p| p.is_selected())
@@ -286,22 +309,12 @@ impl Engine {
                 } else {
                     None
                 }
-            })
-            .or(addr)
-            .filter(|a| local_ip(a.ip()))
-            .map(|mut a| {
-                if a.is_ipv4() {
-                    a.set_port(hello.port as u16);
-                } else if hello.port6 != 0 {
-                    a.set_port(hello.port6 as u16);
-                }
-                a
             });
         let peer = Peer {
             id: id.clone(),
+            address: reconnect_address(selected, addr, &hello),
             name: hello.name,
             platform: hello.platform,
-            address,
             addresses: Vec::new(),
         };
         let pair = outgoing.unwrap_or(hello.pair);
@@ -383,6 +396,29 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_migration_cannot_erase_the_original_lan_route() -> Result<()> {
+        let hello = Hello {
+            port: 1234,
+            port6: 5678,
+            ..Hello::default()
+        };
+        let external = Some("[2001:db8::2]:3333".parse()?);
+        let initial = Some("192.168.1.50:2444".parse()?);
+        let local = Some("[fe80::2%3]:5555".parse()?);
+        assert_eq!(
+            reconnect_address(external, initial, &hello),
+            Some("192.168.1.50:1234".parse()?)
+        );
+        assert_eq!(
+            reconnect_address(local, initial, &hello),
+            Some("[fe80::2%3]:5678".parse()?)
+        );
+        assert_eq!(reconnect_address(external, None, &hello), None);
+        assert_eq!(reconnect_address(None, external, &hello), None);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn lan_attempts_prefer_private_addresses_and_keep_link_local_fallback() -> Result<()> {
