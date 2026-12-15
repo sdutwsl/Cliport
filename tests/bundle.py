@@ -24,8 +24,15 @@ def run(bundle, root, stack, screenshot):
         # A GitHub runner doesn't have the host's /run/opengl-driver link.
         manifest = Path(mesa) / 'share/glvnd/egl_vendor.d/50_mesa.json'
         assert manifest.is_file()
+        # GTK on X11 also uses GLX. libglvnd looks up the vendor by soname,
+        # whereas the EGL manifest provides its own absolute library path.
+        lib = Path(mesa) / 'lib'
+        assert (lib / "libGLX_mesa.so.0").is_file()
+        libraries = [str(lib), *filter(None, [env.get("LD_LIBRARY_PATH")])]
         env.update(__EGL_VENDOR_LIBRARY_FILENAMES=str(manifest),
-                   LIBGL_DRIVERS_PATH=str(Path(mesa) / 'lib/dri'))
+                   __GLX_VENDOR_LIBRARY_NAME="mesa", GALLIUM_DRIVER="llvmpipe",
+                   LD_LIBRARY_PATH=os.pathsep.join(libraries),
+                   LIBGL_DRIVERS_PATH=str(lib / 'dri'))
     probe = root / "window"
     flags = sp.check_output(["pkg-config", "--cflags", "--libs", "x11"], text=True)
     sp.run(["cc", Path(__file__).with_name("window.c"), "-o", probe, *shlex.split(flags)], check=True)
