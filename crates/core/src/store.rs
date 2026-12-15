@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use iroh::SecretKey;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -44,7 +44,7 @@ pub fn private_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        ensure!(
+        anyhow::ensure!(
             fs::metadata(path)?.permissions().mode() & 0o077 == 0,
             "profile must be private. Choose a new directory with --data-dir"
         );

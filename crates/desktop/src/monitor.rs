@@ -104,16 +104,33 @@ fn counter() -> usize {
 }
 
 #[cfg(windows)]
-pub fn excluded() -> anyhow::Result<bool> {
-    use windows_sys::{
-        Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW},
-        core::w,
+fn windows_format_available(name: &std::ffi::CStr) -> anyhow::Result<bool> {
+    use windows_sys::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatA,
     };
-    // SAFETY: the static format name is NUL-terminated. Query metadata only.
-    unsafe {
-        let format = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-        Ok(format != 0 && IsClipboardFormatAvailable(format) != 0)
+    // SAFETY: both format names are NUL-terminated ASCII literals. Only
+    // query metadata, without opening the clipboard or reading its data.
+    let format = unsafe { RegisterClipboardFormatA(name.as_ptr().cast()) };
+    if format == 0 {
+        return Err(std::io::Error::last_os_error().into());
     }
+    // SAFETY: the identifier was registered above.
+    Ok(unsafe { IsClipboardFormatAvailable(format) } != 0)
+}
+
+#[cfg(windows)]
+pub fn excluded() -> anyhow::Result<bool> {
+    windows_format_available(c"ExcludeClipboardContentFromMonitorProcessing")
+}
+
+#[cfg(windows)]
+pub fn html_available() -> bool {
+    windows_format_available(c"HTML Format").unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn html_available() -> bool {
+    true
 }
 
 #[cfg(target_os = "macos")]

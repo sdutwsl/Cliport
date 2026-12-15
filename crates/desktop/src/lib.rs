@@ -65,6 +65,9 @@ impl ClipboardAdapter for Native {
         }
         let text = available(board.get_text())?.filter(|s| !s.is_empty());
         if !self.text_only
+            // The Windows backend reports missing CF_HTML as a generic read
+            // failure. Don't discard a valid Unicode text or image selection.
+            && monitor::html_available()
             && let Some(html) = available(board.get().html())?
             && !html.is_empty()
         {

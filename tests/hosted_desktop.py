@@ -18,10 +18,10 @@ def copy_sample():
         sp.run(["pbcopy"], input=b"Cliport native sample", check=True, timeout=10)
 
 
-def received():
+def matches(expected):
     cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
            "Get-Clipboard -Raw -ErrorAction Stop"] if platform.system() == "Windows" else ["pbpaste"]
-    return sp.check_output(cmd, timeout=15).strip() == b"return from headless"
+    return sp.check_output(cmd, timeout=15).strip() == expected
 
 
 def run(binary, root, stack):
@@ -33,9 +33,15 @@ def run(binary, root, stack):
     peer = Peer(stack, root, binary, "headless")
     desktop.pair(peer)
     copy_sample()
-    wait(lambda: (peer("read") or {}).get("text", "").strip() == "Cliport native sample")
+    assert matches(b"Cliport native sample"), "The host did not retain the sample text"
+    try:
+        wait(lambda: (peer("read") or {}).get("text", "").strip() == "Cliport native sample")
+    except TimeoutError:
+        # Distinguish an adapter failure from transport issues without printing clipboard data.
+        print("Desktop sent", desktop("status")["sent"], "peer received", peer("status")["received"])
+        raise
     assert peer("send", text="return from headless")["delivered"] == 1
-    wait(received)
+    wait(lambda: matches(b"return from headless"))
     time.sleep(.9)
     assert desktop("status")["sent"] == 1
     desktop.stop()
