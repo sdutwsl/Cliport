@@ -23,9 +23,16 @@ if system == "Windows":
 elif system == "Darwin":
     app = base / "macos/Build/Products/Release/cliport.app"
     binary = app / "Contents/MacOS/cliport-daemon"
-    shutil.copy2(release / "cliport", binary)
+    if intel := os.environ.get("CLIPORT_MACOS_INTEL_DAEMON"):
+        subprocess.run(["lipo", "-create", release / "cliport", intel, "-output", binary], check=True)
+        for path in (binary, binary.with_name("cliport")):
+            subprocess.run(["lipo", path, "-verify_arch", "arm64", "x86_64"], check=True)
+        name = "cliport-macos-universal"
+    else:
+        shutil.copy2(release / "cliport", binary)
     for path in (binary, app):
         subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
     subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(dist / (name + ".zip"))], check=True)
 elif system == "Linux":
     app = next((base / "linux").glob("*/release/bundle"))

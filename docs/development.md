@@ -20,14 +20,16 @@ test -n "$run_id" &&
 ## Nix 与桌面
 
 ```sh
-nix flake check --no-build
+nix flake check --no-build --all-systems
 nix build
 ./result/bin/cliport --help
 nix build .#gui --out-link result-gui
 ./result-gui/bin/cliport-ui
 ```
 
-默认包是 CLI 和 daemon。`gui` 和 `gnome` 是 Linux 输出。图形包带有桌面入口并指定同一套 Rust 守护进程。也可用 `nix run .#gui` 直接运行，或 `nix run . -- status` 控制正在运行的实例。
+默认包是 CLI 和 daemon。Flake 支持 x86-64 Linux、ARM64 Linux 和 Apple Silicon。[Nixpkgs 26.11](https://nixos.org/manual/nixpkgs/unstable/release-notes#x86_64-darwin-26.11) 已移除 Intel Mac 支持。Intel Mac 可用 Cargo 直接构建。
+
+`gui` 和 `gnome` 是 Linux 输出。图形包带有桌面入口并指定同一套 Rust 守护进程。也可用 `nix run .#gui` 直接运行，或 `nix run . -- status` 控制正在运行的实例。
 
 使用 Cargo 构建需要 Rust 1.95 或更高版本、C 工具链和 Protobuf 编译器。CI 使用稳定版 Rust。Windows 需 MSVC 工具链，macOS 需 Xcode。Flutter 开发环境和预览构建见 [Flutter 客户端](../apps/flutter/README.md)。
 
@@ -61,7 +63,7 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 - `native.py` 启动独立 Xvfb 和无头 Sway 会话。去掉 `--wayland` 可测两个 X11 会话，去掉 `--mdns` 可改用回环直连。测试包括启动基准、暂停恢复、敏感标记、双向传输和回声抑制。
 - `gnome.py` 使用 GJS、两个真实核心和内存剪贴板模拟 Shell 回调。完整 GNOME Shell 会话仍需单独验证。
 - `bundle.py` 使用独立 Xvfb、临时主目录和软件渲染器，检查从窗口启动守护进程及关闭窗口后的同步服务。生成演示截图时另加 `--screenshot <路径>`，需要 ImageMagick 和局域网多播。
-- `hosted_desktop.py` 只允许在 GitHub 托管的临时 Windows 和 macOS 运行器上写入测试剪贴板。它会拒绝在普通个人电脑上运行。
+- `hosted_desktop.py` 只允许在 GitHub 托管的临时 Windows 和 macOS 运行器上写入测试剪贴板。它会拒绝在普通个人电脑上运行。macOS 使用同一份通用应用包在两种架构上验证。
 
 带 mDNS 的测试会在局域网投放临时测试设备的广播。私有中继测试使用本机回环和临时证书，详见[中继测试说明](../server/relay/README.md#隔离验证)。
 
@@ -71,7 +73,7 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 | --- | --- |
 | [Rust 与原生剪贴板](../.github/workflows/core.yml) | Linux、Windows、Intel Mac 上的 Rust 测试，格式与 Clippy，端口变更后的发现和重连，X11、Sway、GNOME 桥接及 Nix GUI 启动 |
 | [Flutter 客户端](../.github/workflows/clients.yml) | Dart 格式与分析、不同屏幕尺寸、FFI 与 CLI 配对、Nix 依赖锁和五个平台的构建。桌面包实际启动 daemon，移动端在构建时执行 CodeQL |
-| [HarmonyOS NEXT](../.github/workflows/ohos.yml) | 校验固定 SDK 归档的 SHA-256，交叉编译 Rust，构建未签名 HAP，验证权限、动态依赖与原生 ABI |
+| [HarmonyOS NEXT](../.github/workflows/ohos.yml) | 校验固定 SDK 归档的 SHA-256，交叉编译 Rust，构建未签名 HAP，验证权限声明与动态依赖，运行[包内 ARM64 核心与 Linux 的互传测试](../apps/ohos/README.md#在-linux-上运行包内核心) |
 | [私有中继](../.github/workflows/relay.yml) | 编译上游 Iroh Relay，检查生产配置模板的 TLS 1.3 握手，关闭 mDNS 后按公钥配对并双向同步 |
 | [安全与工作流](../.github/workflows/security.yml) | RustSec 依赖审计、actionlint、ShellCheck、Python 语法及 Actions、Rust、Python、JavaScript、C/C++ 的 CodeQL |
 | [六平台包校验](../.github/workflows/release.yml) | 对同一次运行的六个包核对文件结构、原生架构、桥接符号等，生成并复核 SHA256SUMS |

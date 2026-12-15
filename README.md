@@ -5,6 +5,7 @@
 [![HarmonyOS NEXT](https://github.com/sdutwsl/Cliport/actions/workflows/ohos.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/ohos.yml)
 [![私有中继](https://github.com/sdutwsl/Cliport/actions/workflows/relay.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/relay.yml)
 [![安全检查](https://github.com/sdutwsl/Cliport/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/security.yml)
+[![六平台构建包](https://github.com/sdutwsl/Cliport/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/sdutwsl/Cliport/actions/workflows/release.yml)
 
 Cliport 让你在一台设备上复制，在另一台设备上粘贴。局域网内用 mDNS 找到附近设备，双方核对六位配对码后，通过 Iroh 的加密 QUIC 连接互传内容。无需账号或中心服务器。远程使用可配置[私有中继](server/relay/README.md)。
 
@@ -35,7 +36,7 @@ nix run github:sdutwsl/Cliport#gui
 | --- | --- | --- |
 | Linux | X11、支持 data-control 的 Wayland 桌面可后台同步 | x86-64 tar.gz，基于 Ubuntu 24.04。NixOS 推荐 Flake。GNOME Wayland 另附[纯文本扩展](docs/development.md#gnome-wayland) |
 | Windows | Win32 剪贴板与独立守护进程 | x86-64 zip，解压后运行 `cliport.exe` |
-| macOS | NSPasteboard 与独立守护进程 | Apple Silicon zip，临时签名，未公证 |
+| macOS | NSPasteboard 与独立守护进程 | macOS 12 起，Intel 与 Apple Silicon 通用 zip，临时签名，未公证 |
 | HarmonyOS NEXT | ArkUI 前台收取，手动发送或授权后监听文本与 HTML | [ARM64 HAP](apps/ohos/README.md)，未签名，鸿蒙 PC 真机权限与后台行为待验证 |
 | Android | 前台接收，可选前台文本监听、系统分享和手动输入法面板 | ARM64 APK，预览用调试签名 |
 | iOS | 前台收取，主动粘贴或从分享扩展导入草稿 | [ARM64 设备版 .app](apps/flutter/README.md)，含分享扩展，未签名，需配置 App Group 与相应授权 |

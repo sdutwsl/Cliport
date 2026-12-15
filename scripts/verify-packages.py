@@ -25,7 +25,7 @@ PACKAGES = {
     "cliport-windows": ("cliport-windows-x86_64.zip", None, {
         "cliport.exe", "cliport-daemon.exe", "flutter_windows.dll", "data/flutter_assets/assets/mark.png",
     }),
-    "cliport-macos": ("cliport-macos-arm64.zip", None, {
+    "cliport-macos": ("cliport-macos-universal.zip", None, {
         MAC + "MacOS/cliport", MAC + "MacOS/cliport-daemon", MAC + "Info.plist",
     }),
     "cliport-android-arm64-preview": ("app-release.apk", "cliport-android-arm64-preview.apk", {
@@ -69,11 +69,12 @@ def verify_elf(data, name, machine, android=False):
                 f"ELF load segment not aligned for 16 KiB pages: {name}")
 
 
-def verify_apple(package, name):
-    require((package.getinfo(name).external_attr >> 16) & 0o111, f"missing executable bit: {name}")
+def verify_apple(package, name, *, universal=False, executable=True):
+    if executable:
+        require((package.getinfo(name).external_attr >> 16) & 0o111, f"missing executable bit: {name}")
     with package.open(name) as binary:
         header = binary.read(4096)
-    # The Flutter macOS application can be universal. Its daemon is ARM64.
+    # macOS ships a universal bundle, while iOS targets ARM64 devices.
     if header.startswith(b"\xca\xfe\xba\xbe"):
         count, = struct.unpack_from(">I", header, 4)
         require(0 < count <= 32, f"invalid Mach-O header: {name}")
@@ -82,6 +83,8 @@ def verify_apple(package, name):
         require(header.startswith(b"\xcf\xfa\xed\xfe"), f"expected 64-bit Mach-O: {name}")
         cpus = [struct.unpack_from("<I", header, 4)[0]]
     require(0x0100000C in cpus, f"missing Apple ARM64 binary: {name}")
+    if universal:
+        require(0x01000007 in cpus, f"missing Intel x86-64 binary: {name}")
 
 
 def verify_windows(package, name):
@@ -117,7 +120,10 @@ def verify(artifact, path, required):
                 verify_windows(package, binary)
         elif artifact == "cliport-macos":
             for binary in ["cliport", "cliport-daemon"]:
-                verify_apple(package, MAC + "MacOS/" + binary)
+                verify_apple(package, MAC + "MacOS/" + binary, universal=True)
+            for framework in ["FlutterMacOS", "App", "objective_c"]:
+                verify_apple(package, MAC + f"Frameworks/{framework}.framework/Versions/A/{framework}",
+                             universal=True, executable=False)
         elif artifact == "cliport-ios-unsigned":
             for binary in [IOS + "Runner", SHARE + "CliportShare"]:
                 verify_apple(package, binary)

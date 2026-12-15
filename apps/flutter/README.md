@@ -21,6 +21,19 @@ flutter run -d linux
 
 桌面发布包内含同目录的 `cliport-daemon`。窗口优先连接已有实例，找不到时再启动守护进程。托盘不可用时仍可用 CLI 控制同步。若要使用独立测试配置，请在启动窗口前把 `CLIPORT_DATA_DIR` 指向一个空的新目录。
 
+## macOS 通用包
+
+在 Apple Silicon 主机上准备 Xcode、Flutter、Rust 的原生和 `x86_64-apple-darwin` 目标以及 `protoc`，从仓库根目录执行以下命令。
+
+```sh
+cargo build --release --locked -p cliport
+MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked -p cliport --target x86_64-apple-darwin
+(cd apps/flutter && flutter pub get --enforce-lockfile && flutter build macos --release --no-pub)
+CLIPORT_MACOS_INTEL_DAEMON=target/x86_64-apple-darwin/release/cliport python3 scripts/package-desktop.py
+```
+
+打包脚本用 `lipo` 合并两种架构的守护进程，检查主程序与守护进程的架构，临时签名并验证应用。产物是 `dist/cliport-macos-universal.zip`。预览包未公证。
+
 ## Android
 
 构建脚本需要 Android SDK、NDK、JDK 21、cargo-ndk 和 Rust 目标 `aarch64-linux-android`。从仓库根目录运行 `scripts/build-android.sh`。预览 APK 位于 `apps/flutter/build/app/outputs/flutter-apk/app-release.apk`，仅含 ARM64，使用调试签名。不同构建环境的调试证书可能不同。
