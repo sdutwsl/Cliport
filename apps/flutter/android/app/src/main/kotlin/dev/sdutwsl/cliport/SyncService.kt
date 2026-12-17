@@ -40,7 +40,9 @@ class SyncService : Service() {
         // separate worker so neither Android's main thread nor pause is blocked.
         private val lifecycle = Executors.newSingleThreadScheduledExecutor()
         @Volatile var resumed = false
+        @Volatile var keyboardVisible = false
         @Volatile private var suspended = false
+        @Volatile private var starting = false
         @Volatile private var running = false
         @Volatile private var warning: String? = null
         @Volatile private var applied: String? = null
@@ -55,6 +57,7 @@ class SyncService : Service() {
                 notices?.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
             return mapOf(
                 "enabled" to enabled(context),
+                "starting" to starting,
                 "running" to running,
                 "notifications" to (notices?.areNotificationsEnabled() == true && !channelMuted),
                 "restricted" to restricted,
@@ -69,14 +72,17 @@ class SyncService : Service() {
             warning = null
             prefs(context).edit().putBoolean("enabled", enable).apply()
             if (!enable) {
+                starting = false
                 context.stopService(intent)
                 releaseIfIdle(context.applicationContext)
                 return
             }
+            starting = !running
             try {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
                 else context.startService(intent)
             } catch (error: Exception) {
+                starting = false
                 prefs(context).edit().putBoolean("enabled", false).apply()
                 warning = "系统拒绝启动后台服务，请在前台重试"
                 throw error
@@ -85,7 +91,9 @@ class SyncService : Service() {
 
         fun releaseIfIdle(context: Context) {
             lifecycle.schedule({
-                if (!resumed && !enabled(context)) {
+                // A visible keyboard is another user of the same engine.
+                // Closing the activity alone must not interrupt the panel.
+                if (!resumed && !keyboardVisible && !enabled(context)) {
                     suspended = true
                     runCatching { request(command("stop")) }
                 }
@@ -157,11 +165,13 @@ class SyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP || !enabled(this)) {
+            starting = false
             prefs(this).edit().putBoolean("enabled", false).apply()
             stopSelf()
             return START_NOT_STICKY
         }
         if (!live) {
+            starting = true
             try {
                 val note = notification("正在连接已配对设备", false)
                 if (Build.VERSION.SDK_INT >= 29) {
@@ -172,6 +182,8 @@ class SyncService : Service() {
                 live = true
                 getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
             } catch (_: Exception) {
+                starting = false
+                prefs(this).edit().putBoolean("enabled", false).apply()
                 warning = "系统未允许前台设备连接服务"
                 stopSelf()
                 return START_NOT_STICKY
@@ -193,11 +205,15 @@ class SyncService : Service() {
                 }
                 if (!running && live) {
                     running = true
+                    starting = false
                     monitor.execute { watch(status) }
                 }
             } catch (_: Exception) {
-                warning = "无法恢复后台连接，请打开应用检查设置"
-                stopSelfResult(startId)
+                if (live && stopSelfResult(startId)) {
+                    starting = false
+                    prefs(this).edit().putBoolean("enabled", false).apply()
+                    warning = "无法恢复后台连接，请打开应用检查设置"
+                }
             }
         }
         return START_STICKY
@@ -268,6 +284,7 @@ class SyncService : Service() {
 
     override fun onDestroy() {
         live = false
+        starting = false
         running = false
         monitor.shutdownNow()
         runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network) }

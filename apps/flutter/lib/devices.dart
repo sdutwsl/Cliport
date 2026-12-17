@@ -29,6 +29,8 @@ String serviceDescription(Json state) {
   return [
     if (service['running'] == true)
       '后台服务运行中'
+    else if (enabled && service['starting'] == true)
+      '正在启动后台服务'
     else if (enabled)
       '后台服务未运行，请在前台重新保存设置'
     else
@@ -330,6 +332,7 @@ extension _Devices on _DashboardState {
           const SizedBox(height: 8),
           Text(
             peer['code'],
+            semanticsLabel: "配对码 ${peer['code']}",
             style: const TextStyle(
               fontSize: 34,
               letterSpacing: 7,

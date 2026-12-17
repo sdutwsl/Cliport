@@ -2,6 +2,7 @@ package dev.sdutwsl.cliport
 
 import android.inputmethodservice.InputMethodService
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -13,14 +14,18 @@ import java.util.concurrent.Executors
 class ClipKeyboard : InputMethodService() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
+    private var session = 0
 
-    private fun runCommand(cmd: JSONObject, done: (JSONObject) -> Unit) {
+    private fun runCommand(cmd: JSONObject? = null, done: (JSONObject) -> Unit) {
+        val activeSession = session
         worker.execute {
-            try {
-                val result = KeyboardBridge.request(cmd)
-                status.post { if (isInputViewShown) done(result) }
-            } catch (_: Exception) {
-                status.post { status.text = "请打开 Cliport 检查连接，或确认内容未被过滤" }
+            val result = runCatching { KeyboardBridge.request(cmd ?: KeyboardBridge.start(this)) }
+            status.post {
+                if (activeSession == session && isInputViewShown) {
+                    result.onSuccess(done).onFailure {
+                        status.text = "请打开 Cliport 检查连接，或确认内容未被过滤"
+                    }
+                }
             }
         }
     }
@@ -63,13 +68,34 @@ class ClipKeyboard : InputMethodService() {
         button("切换输入法") {
             getSystemService(InputMethodManager::class.java)?.showInputMethodPicker()
         }
-        runCommand(KeyboardBridge.start(this)) {
-            status.text = "Cliport · ${it.optString("name")}"
-        }
         return panel
     }
 
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        session++
+        SyncService.keyboardVisible = true
+        // Android can reuse a hidden input view after the foreground-only
+        // engine was released. Restore it each time the panel is shown.
+        status.text = "Cliport · 连接中"
+        runCommand {
+            status.text = "Cliport · ${it.optString("name")}"
+        }
+    }
+
+    private fun releasePanel() {
+        session++
+        SyncService.keyboardVisible = false
+        SyncService.releaseIfIdle(applicationContext)
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        releasePanel()
+        super.onFinishInputView(finishingInput)
+    }
+
     override fun onDestroy() {
+        releasePanel()
         worker.shutdownNow()
         super.onDestroy()
     }

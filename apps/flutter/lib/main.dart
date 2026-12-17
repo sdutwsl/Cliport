@@ -108,8 +108,13 @@ class _DashboardState extends State<Dashboard>
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     active = lifecycle == AppLifecycleState.resumed;
-    if (!active) baseline = null;
-    if (active && ready) unawaited(refresh());
+    if (!active) {
+      baseline = null;
+      if (!desktop) timer?.cancel();
+    } else if (ready) {
+      if (!desktop) startPolling();
+      unawaited(refresh());
+    }
   }
 
   Future<void> setupTray() async {
@@ -162,7 +167,7 @@ class _DashboardState extends State<Dashboard>
 
   void startPolling() {
     timer?.cancel();
-    if (!ready || hidden || quitting) return;
+    if (!ready || hidden || quitting || (!desktop && !active)) return;
     timer = Timer.periodic(
       Duration(milliseconds: desktop ? 1800 : 1000),
       (_) => refresh(),

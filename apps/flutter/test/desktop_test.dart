@@ -54,6 +54,11 @@ void main() {
     'service status distinguishes consent, running state and system restrictions',
     () {
       expect(serviceDescription({}), contains('仅前台'));
+      final starting = serviceDescription({
+        'background': {'enabled': true, 'running': false, 'starting': true},
+      });
+      expect(starting, contains('正在启动'));
+      expect(starting, isNot(contains('未运行')));
       expect(
         serviceDescription({
           'background': {'enabled': true, 'running': false},
