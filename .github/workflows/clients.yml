@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'tests/hosted_android.*', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/workflows/android-background.yml', '.github/actions/native/**']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window*.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'tests/hosted_android.*', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/workflows/android-background.yml', '.github/actions/native/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -97,7 +97,7 @@ jobs:
           python3 tests/peers.py --bin "$DAEMON"
           python3 tests/supervision.py --bin "$DAEMON"
       - if: runner.os != 'Linux' && runner.environment == 'github-hosted'
-        name: Verify native text sync on a disposable hosted desktop
+        name: Verify background launch, native text sync and window restore on a hosted desktop
         env:
           DAEMON: ${{ steps.package.outputs.daemon }}
         shell: bash
@@ -131,7 +131,7 @@ jobs:
           codesign --verify --strict --deep "$app"
           python3 tests/peers.py --bin "$app/Contents/MacOS/cliport-daemon"
       - if: runner.environment == 'github-hosted'
-        name: Verify the native clipboard on a disposable Intel Mac
+        name: Verify the menu bar launch, clipboard and window restore on a hosted Intel Mac
         run: python3 tests/hosted_desktop.py --bin "$RUNNER_TEMP/bundle/cliport.app/Contents/MacOS/cliport-daemon"
 
   android:
