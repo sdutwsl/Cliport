@@ -13,6 +13,19 @@ import time
 from native import wait, terminate
 
 
+def idle_cpu(*pids):
+    """Report process and reaped child CPU time as a fraction of one logical CPU."""
+    def ticks(pid):
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+        return sum(map(int, fields[11:15]))  # utime, stime, cutime, cstime
+    time.sleep(1)  # Allow the last submitted frame and clipboard update to finish.
+    initial = [ticks(pid) for pid in pids]
+    start = time.monotonic()
+    time.sleep(4)
+    total = (time.monotonic() - start) * os.sysconf("SC_CLK_TCK")
+    return [(ticks(pid) - first) / total for pid, first in zip(pids, initial)]
+
+
 def run(bundle, root, stack, screenshot):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('CLIPORT_', 'DBUS_')) and
            k not in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK')}
@@ -48,8 +61,8 @@ def run(bundle, root, stack, screenshot):
     address = bus.stdout.readline().decode().strip()
     assert address.startswith(f"unix:path={root}/bus")
     env["DBUS_SESSION_BUS_ADDRESS"] = address
+    support = root / 'data/dev.sdutwsl.cliport'
     if screenshot:
-        support = root / 'data/dev.sdutwsl.cliport'
         support.mkdir(parents=True)
         (support / 'preferences.json').write_text(json.dumps({'name':'Studio'}))
     xorg = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
@@ -162,6 +175,9 @@ def run(bundle, root, stack, screenshot):
         ack = sp.check_output([binary, *args, "send"], input=b"while hidden", env=env, timeout=12)
         assert json.loads(ack)["delivered"] == 1
         wait(lambda: (cli("read") or {}).get('text') == "while hidden")
+        if Path("/proc/self/stat").is_file():
+            gui, daemon = idle_cpu(window.pid, state["pid"])
+            print(f"Hidden and paired over 4 s, GUI {gui:.2%}, daemon {daemon:.2%} of one CPU", flush=True)
         assert visible() == 0
         click("显示 Cliport")
         wait(lambda: visible() == 1)
@@ -190,6 +206,17 @@ def run(bundle, root, stack, screenshot):
             time.sleep(1.2)
             assert cli("status", check=False) is None
         print("Three background launches and clean explicit exits without a restart passed", flush=True)
+        # Only change the GUI preferences inside this test's temporary home.
+        assert (support / "window.lock").is_file()
+        (support / "preferences.json").write_text(json.dumps({"close_to_tray": False, "mdns": False}))
+        window = sp.Popen([executable], env=env)
+        stack.callback(terminate, window)
+        assert not wait(started, 24)["mdns"]
+        wait(lambda: visible() == 1)
+        assert visible("close") == 1
+        assert window.wait(timeout=15) == 0
+        wait(lambda: cli("status", check=False) is None)
+        print("Disabling close-to-tray made X stop the daemon and exit", flush=True)
     finally:
         cli("stop", check=False)
         wait(lambda: cli("status", check=False) is None)

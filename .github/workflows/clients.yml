@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window*.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'tests/hosted_android.*', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/workflows/android-background.yml', '.github/actions/native/**']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window*.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_*', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/workflows/android-background.yml', '.github/actions/native/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -105,6 +105,11 @@ jobs:
       - if: runner.os == 'Linux'
         name: Verify X-to-tray, menu actions, hidden sync and exit on a private display
         run: python3 tests/bundle.py
+      - if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        name: Press the macOS close button and reopen the same window twice
+        env:
+          DAEMON: ${{ steps.package.outputs.daemon }}
+        run: bash tests/hosted_macos.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cliport-${{ matrix.platform }}
