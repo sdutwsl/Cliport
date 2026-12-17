@@ -256,7 +256,8 @@ class SyncService : Service() {
                 }
                 previous = revision
                 status = request(command("wait_for_change")
-                    .put("revision", revision ?: JSONObject.NULL).put("paused", paused))
+                    .put("revision", revision ?: JSONObject.NULL).put("paused", paused)
+                    .put("online", online))
             } catch (_: Exception) {
                 if (!live) return
                 // A settings change can briefly stop the old engine. Only the

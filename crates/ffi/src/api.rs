@@ -47,10 +47,17 @@ async fn dispatch(payload: String) -> Result<Value> {
         // Subscribe before reading so a delivery during the handoff from the
         // UI to the system service is never lost. Never hold ENGINE while idle.
         let mut changes = engine.subscribe();
+        let mut connections = engine.subscribe_connections();
+        let online = command["online"].as_u64();
         let status = engine.request(Request::Status).await?;
-        if status["revision"] == command["revision"] && status["paused"] == command["paused"] {
+        let unchanged = online.is_none_or(|n| n == *connections.borrow() as u64);
+        if unchanged
+            && status["revision"] == command["revision"]
+            && status["paused"] == command["paused"]
+        {
             tokio::select! {
                 _ = changes.changed() => {}
+                _ = connections.changed(), if online.is_some() => {}
                 _ = engine.stopped() => {}
                 _ = tokio::time::sleep(std::time::Duration::from_secs(20)) => {}
             }

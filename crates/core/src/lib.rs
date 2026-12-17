@@ -114,6 +114,7 @@ struct Inner {
     relay: Option<RelayUrl>,
     state: Mutex<State>,
     changed: watch::Sender<Option<Arc<Change>>>,
+    connections: watch::Sender<usize>,
     shutdown: watch::Sender<bool>,
     pause_epoch: watch::Sender<()>,
     hints: watch::Sender<u64>,
@@ -278,6 +279,7 @@ impl Engine {
                 received: 0,
             }),
             changed: watch::channel(None).0,
+            connections: watch::channel(0).0,
             shutdown: watch::channel(false).0,
             pause_epoch: watch::channel(()).0,
             hints: watch::channel(clock).0,
@@ -322,6 +324,10 @@ impl Engine {
     pub fn subscribe(&self) -> watch::Receiver<Option<Arc<Change>>> {
         self.0.changed.subscribe()
     }
+    /// A connection event must never replace a pending clipboard update.
+    pub fn subscribe_connections(&self) -> watch::Receiver<usize> {
+        self.0.connections.subscribe()
+    }
     /// Native mobile network callbacks report handovers which are not
     /// necessarily visible to the Rust network monitor.
     pub async fn network_changed(&self) {
@@ -350,6 +356,7 @@ impl Engine {
         s.paused = true;
         s.pending.clear();
         s.online.clear();
+        self.0.connections.send_replace(0);
         s.latest = None;
         self.0.pause_epoch.send_replace(());
         self.0.changed.send_replace(None);
@@ -448,6 +455,7 @@ impl Engine {
                 s.trusted.remove(&id);
                 s.pending.remove(&id);
                 if let Some(conn) = s.online.remove(&id) {
+                    self.0.connections.send_replace(s.online.len());
                     conn.connection.close(1u32.into(), b"revoked");
                 }
             }

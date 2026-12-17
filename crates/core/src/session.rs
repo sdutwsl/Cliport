@@ -280,6 +280,7 @@ impl Engine {
             .is_some_and(|c| c.connection.stable_id() == sid)
         {
             s.online.remove(&id);
+            self.0.connections.send_replace(s.online.len());
         }
         conn.close(0u32.into(), b"session ended");
     }
@@ -434,6 +435,7 @@ impl Engine {
                 instance: hello.instance,
             },
         );
+        self.0.connections.send_replace(s.online.len());
         s.warning = None;
         Ok(())
     }

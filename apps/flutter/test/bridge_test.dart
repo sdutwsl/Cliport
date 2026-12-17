@@ -90,12 +90,20 @@ void main() {
       final b = await waitFor(() => remote({'op': 'status'}), pending);
       final code = a['pending'][0]['code'];
       expect(code, b['pending'][0]['code']);
+      final online = mobile({
+        'op': 'wait_for_change',
+        'revision': null,
+        'paused': false,
+        'online': 0,
+      });
       await mobile({'op': 'approve', 'id': other['id'], 'code': code});
       await remote({'op': 'approve', 'id': self['id'], 'code': code});
       bool connected(Json s) =>
           (s['trusted'] as List).isNotEmpty &&
           s['trusted'][0]['online'] == true;
-      await waitFor(() => mobile({'op': 'status'}), connected);
+      final linked = await online.timeout(const Duration(seconds: 5)) as Json;
+      expect(connected(linked), isTrue);
+      expect(linked['revision'], isNull);
       await waitFor(() => remote({'op': 'status'}), connected);
       final ack = await mobile({'op': 'send', 'text': '来自手机 🧋'}) as Json;
       expect(ack['delivered'], 1);
@@ -137,8 +145,18 @@ void main() {
         expect(restored['trusted'][0]['id'], other['id']);
         expect(await mobile({'op': 'read'}), isNull);
       }
+      await waitFor(() => mobile({'op': 'status'}), connected);
+      final offline = mobile({
+        'op': 'wait_for_change',
+        'revision': null,
+        'paused': true,
+        'online': 1,
+      });
       await remote({'op': 'stop'});
       expect(await daemon.exitCode, 0);
+      final lost = await offline.timeout(const Duration(seconds: 5)) as Json;
+      expect(connected(lost), isFalse);
+      expect(lost['trusted'][0]['id'], other['id']);
     },
     skip: library == null || binary == null
         ? 'Set CLIPORT_FFI and CLIPORT_BIN to test compiled Rust targets'
