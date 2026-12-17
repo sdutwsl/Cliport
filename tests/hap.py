@@ -5,6 +5,7 @@ network stack, without simulating ArkUI, Pasteboard or the OS permission model.
 """
 import argparse
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
@@ -68,7 +69,11 @@ def run(root, stack, args):
     # Without discovery both sides need a usable route when either port changes.
     assert mobile("status")["trusted"][0]["address"]
     assert desktop("status")["trusted"][0]["address"]
-    assert desktop("send", text="你好，鸿蒙 PC 🖥\n第二行")["delivered"] == 1
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        change = worker.submit(mobile, "wait_for_change", revision=None, paused=False, online=1)
+        assert desktop("send", text="你好，鸿蒙 PC 🖥\n第二行")["delivered"] == 1
+        received = change.result(timeout=8)
+        assert received["revision"].startswith(desktop.id + "/") and received["received"] == 1
     assert mobile("read")["text"] == "你好，鸿蒙 PC 🖥\n第二行"
     html = "<strong>来自 ARM64</strong>"
     assert mobile("send_html", text="来自 ARM64", html=html)["delivered"] == 1
@@ -96,7 +101,7 @@ def run(root, stack, args):
     assert not mobile("status")["trusted"]
     mobile.close()
     desktop.stop()
-    print("ARM64 Rust core from the HAP passed pairing, text, HTML, PNG, file, pause, restart and revocation")
+    print("ARM64 HAP core passed pairing, event wake-up, text, HTML, PNG, file, pause, restart and revocation")
 
 
 def wayland(root, stack, args):

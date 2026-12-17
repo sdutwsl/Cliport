@@ -47,6 +47,8 @@ GitHub Actions 还会运行 `nix develop .#hap -c python3 tests/hap.py --wayland
 
 在「同步设置」打开「后台保持设备连接」并保存。应用只在前台已有在线可信设备且同步未暂停时申请[多设备互联长时任务](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-V5/continuous-task-V5/)。任务通过系统通知提供返回入口。暂停、断开全部连接或退出时释放任务。系统可能拒绝或取消任务，API 15 及以上会监听取消事件并显示原因码。取消后需主动保存设置再申请。只有在用户另行开启「在后台写入收到的文本」、任务运行且系统允许写入时，才在后台尝试写入新收到的文本。
 
+窗口隐藏或退到后台时，界面停止定时刷新。长时任务运行期间，客户端同时只保留一个异步请求，等待 Rust 核心报告剪贴板更新、暂停状态或在线设备数量变化。返回前台会立即刷新。后台不会主动读取剪贴板。
+
 支持[主窗口关闭拦截](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/app-stop-for-2in1/)的 PC 或二合一设备上，API 14 起点 × 默认最小化，可从任务栏恢复。支持状态栏的设备还可以点击图标打开主窗口，右键菜单提供暂停、继续和退出操作。设置内的「停止同步并退出」始终可用。最小化本身不会申请长时任务。
 
 ## NixOS 与鸿蒙 PC 联调

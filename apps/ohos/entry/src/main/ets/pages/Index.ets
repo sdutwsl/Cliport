@@ -23,6 +23,7 @@ interface Command {
   code?: string;
   text?: string;
   paused?: boolean;
+  online?: number;
   address?: string;
   html?: string;
   path?: string;
@@ -93,8 +94,8 @@ async function rpc<T>(command: Command): Promise<T> {
 @Entry
 @Component
 struct Index {
-  @StorageLink('active') active: boolean = true;
-  @StorageLink('visible') visible: boolean = true;
+  @StorageLink('active') @Watch('visibilityChanged') active: boolean = true;
+  @StorageLink('visible') @Watch('visibilityChanged') visible: boolean = true;
   @StorageLink('canMinimize') canMinimize: boolean = false;
   @StorageLink('trayAvailable') trayAvailable: boolean = false;
   @State minimizeOnClose: boolean = true;
@@ -103,7 +104,9 @@ struct Index {
   @State backgroundStatus: string = '未开启后台连接';
   private keepAlive?: BackgroundConnection;
   private saved: Options = new Options();
-  private lastBackgroundCheck: number = 0;
+  private attached: boolean = false;
+  private waiting: boolean = false;
+  private retryTimer: number = -1;
   @State status: Status | undefined = undefined;
   @State caption: string = '正在启动…';
   @State autoShare: boolean = false;
@@ -129,6 +132,7 @@ struct Index {
   private listening: boolean = false;
 
   aboutToAppear(): void {
+    this.attached = true;
     this.keepAlive = new BackgroundConnection(this.context(), (message: string) => {
       if (this.backgroundStatus !== message) {
         this.backgroundStatus = message;
@@ -138,9 +142,52 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.attached = false;
     this.keepAlive?.dispose().catch(() => console.warn('Cannot release background task'));
     clearInterval(this.timer);
+    clearTimeout(this.retryTimer);
     this.stopListening();
+  }
+
+  private visibilityChanged(): void {
+    clearInterval(this.timer);
+    clearTimeout(this.retryTimer);
+    if (!this.attached || !this.status) {
+      return;
+    }
+    if (this.active && this.visible) {
+      this.timer = setInterval(() => { this.refresh(); }, 900);
+      this.refresh();
+    } else {
+      this.watchBackground();
+    }
+  }
+
+  private async watchBackground(): Promise<void> {
+    const previous = this.status;
+    if (this.waiting || this.refreshing || this.changing || !this.attached ||
+        !previous || (this.active && this.visible) || !this.keepAlive?.running) {
+      return;
+    }
+    // Keep at most one native wait in flight. A foreground transition can
+    // refresh independently and does not have to wait for the next message.
+    this.waiting = true;
+    try {
+      const online = previous.trusted.filter((peer: Device) => peer.online === true).length;
+      await rpc<Status>({
+        op: 'wait_for_change', revision: previous.revision, paused: previous.paused, online: online
+      });
+    } catch (e) {
+      if (this.attached && (!this.active || !this.visible) && this.keepAlive?.running) {
+        this.retryTimer = setTimeout(() => { this.refresh(); }, 3500);
+      }
+      return;
+    } finally {
+      this.waiting = false;
+    }
+    if (this.attached && (!this.active || !this.visible) && this.keepAlive?.running) {
+      this.refresh();
+    }
   }
 
   private context(): common.UIAbilityContext {
@@ -194,8 +241,7 @@ struct Index {
     this.previous = '';
     this.inbox = [];
     this.recent = [];
-    clearInterval(this.timer);
-    this.timer = setInterval(() => { this.refresh(); }, 900);
+    this.visibilityChanged();
   }
 
   private async start(): Promise<void> {
@@ -253,6 +299,7 @@ struct Index {
     }
     this.stopListening();
     clearInterval(this.timer);
+    clearTimeout(this.retryTimer);
     try {
       await this.keepAlive?.stop();
       await rpc<Receipt>({ op: 'stop' });
@@ -312,25 +359,22 @@ struct Index {
   }
 
   private async refresh(): Promise<void> {
-    if (this.refreshing || this.changing) {
+    if (this.refreshing || this.changing || !this.attached) {
       return;
     }
-    if (!this.active || !this.visible) {
-      if (!this.keepAlive?.running || Date.now() - this.lastBackgroundCheck < 3500) {
-        return;
-      }
-      this.lastBackgroundCheck = Date.now();
+    if ((!this.active || !this.visible) && !this.keepAlive?.running) {
+      return;
     }
     this.refreshing = true;
     try {
       const current = await rpc<Status>({ op: 'status' });
-      if (this.changing) {
+      if (this.changing || !this.attached) {
         return;
       }
       this.status = current;
       const connected = !current.paused && current.trusted.some((device: Device) => device.online === true);
       await this.keepAlive?.update(this.saved.background, connected, this.active && this.visible);
-      if (current.paused || this.changing) {
+      if (current.paused || this.changing || !this.attached) {
         return;
       }
       const allowBackgroundText = this.saved.background && this.saved.backgroundText && !!this.keepAlive?.running && !this.keepAlive?.suspended;
@@ -341,11 +385,11 @@ struct Index {
         return;
       }
       const clip = await rpc<Content | null>({ op: 'read' });
-      if (!clip || clip.origin === current.id || this.changing) {
+      if (!clip || clip.origin === current.id || this.changing || !this.attached) {
         return;
       }
       if (!this.active || !this.visible) {
-        if (!allowBackgroundText || !clip.text || !this.keepAlive?.running) {
+        if (!allowBackgroundText || !clip.text || !this.keepAlive?.running || this.keepAlive?.suspended) {
           return;
         }
         this.previous = clip.text;
@@ -376,6 +420,7 @@ struct Index {
       this.caption = (e as Error).message;
     } finally {
       this.refreshing = false;
+      this.watchBackground();
     }
   }
 
