@@ -2,7 +2,7 @@ name: Flutter clients
 on:
   push:
     branches: [main]
-    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/actions/native/**']
+    paths: ['apps/flutter/**', 'apps/cli/**', 'crates/**', 'Cargo.*', 'scripts/**', 'tests/bundle.py', 'tests/window.c', 'tests/supervision.py', 'tests/peers.py', 'tests/native.py', 'tests/hosted_desktop.py', 'tests/hosted_android.*', 'apps/gnome/**', 'nix/pubspec.lock.json', '.github/workflows/clients.yml', '.github/workflows/android-background.yml', '.github/actions/native/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -182,6 +182,14 @@ jobs:
           path: apps/flutter/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+  android-background:
+    if: github.event_name != 'pull_request'
+    needs: [android, desktop]
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-background.yml
 
   ios:
     permissions:
