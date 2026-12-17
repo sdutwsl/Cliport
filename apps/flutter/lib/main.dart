@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitType;
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -67,6 +68,7 @@ class _DashboardState extends State<Dashboard>
   bool quitting = false;
   bool get nativeDesktop => desktop && client is NativeClient;
   StreamSubscription<void>? activations;
+  Future<void>? connecting;
   int tab = 0;
   Timer? timer;
   List<Json> history = [];
@@ -199,6 +201,9 @@ class _DashboardState extends State<Dashboard>
     if (quitting || !nativeDesktop) return;
     quitting = true;
     timer?.cancel();
+    // The tray can become usable before the detached daemon publishes its
+    // control socket. Stop that same daemon even on an immediate quit.
+    await connecting;
     try {
       await client.command({'op': 'stop'});
     } catch (e) {
@@ -213,6 +218,12 @@ class _DashboardState extends State<Dashboard>
     }
     if (tray) await trayManager.destroy();
     await DesktopInstance.release();
+    if (Platform.isLinux) {
+      // Ask Flutter to detach the GTK windows and quit the application.
+      // Closing the implicit view directly can race a pending render frame.
+      await ServicesBinding.instance.exitApplication(AppExitType.required);
+      return;
+    }
     await windowManager.setPreventClose(false);
     await windowManager.destroy();
   }
@@ -246,7 +257,14 @@ class _DashboardState extends State<Dashboard>
     }
   }
 
-  Future<void> connect([Json? options]) async {
+  Future<void> connect([Json? options]) {
+    if (quitting) return Future<void>.value();
+    return connecting ??= configureClient(
+      options,
+    ).whenComplete(() => connecting = null);
+  }
+
+  Future<void> configureClient(Json? options) async {
     timer?.cancel();
     ready = false;
     if (mounted) setState(() => problem = null);
@@ -256,7 +274,7 @@ class _DashboardState extends State<Dashboard>
       } else {
         await client.configure(options);
       }
-      if (!mounted) return;
+      if (!mounted || quitting) return;
       ready = true;
       baseline = null;
       if (options == null) applied = null;

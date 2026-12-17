@@ -170,19 +170,26 @@ def run(bundle, root, stack, screenshot):
         assert cli("status")['id'] == state['id']
         print("The daemon survived an unexpected GUI exit", flush=True)
 
-        window = sp.Popen([executable, "--background"], env=env)
-        stack.callback(terminate, window)
-        destination, menu = wait(find_tray)
-        layout = tray("GetLayout", "0", "-1", "[]")
-        wait(lambda: visible() == 0)
-        click("显示 Cliport")
-        wait(lambda: visible() == 1)
-        click("停止同步并退出")
-        assert window.wait(timeout=15) == 0
-        wait(lambda: cli("status", check=False) is None)
-        time.sleep(1.2)
-        assert cli("status", check=False) is None
-        print("Background launch and explicit stop without a restart passed", flush=True)
+        # Exercise shutdown just after showing the window (a frame may still
+        # be rendering), and while it is hidden. Repeat on a fresh daemon.
+        for show in (True, False, True):
+            window = sp.Popen([executable, "--background"], env=env)
+            stack.callback(terminate, window)
+            assert wait(started, 24)["id"] == state["id"]
+            destination, menu = wait(find_tray)
+            wait(lambda: "停止同步并退出" in tray("GetLayout", "0", "-1", "[]"))
+            layout = tray("GetLayout", "0", "-1", "[]")
+            wait(lambda: visible() == 0)
+            if show:
+                click("显示 Cliport")
+                wait(lambda: visible() == 1)
+            click("停止同步并退出")
+            code = window.wait(timeout=15)
+            assert code == 0, f"Explicit exit returned {code}"
+            wait(lambda: cli("status", check=False) is None)
+            time.sleep(1.2)
+            assert cli("status", check=False) is None
+        print("Three background launches and clean explicit exits without a restart passed", flush=True)
     finally:
         cli("stop", check=False)
         wait(lambda: cli("status", check=False) is None)
