@@ -150,7 +150,9 @@ def enable():
 
 def pair(peer):
     tap("手动配对")
-    find("设备公钥")
+    # Empty Android EditTexts do not always expose their floating labels.
+    # The key field has autofocus when the pairing dialog appears.
+    find("请求配对")
     shell("input", "text", peer.id)
     key("TAB")
     time.sleep(.5)
@@ -249,8 +251,8 @@ def run(root, stack):
         try:
             for n in nodes():
                 value = re.sub(r"[\da-f]{6,}", "<redacted>", label(n))
-                if value:
-                    print(n["package"], n["bounds"], value[:55].replace("\n", " "))
+                if value or n.get("focusable") == "true":
+                    print(n["class"], n["bounds"], value[:130].replace("\n", " "))
         except Exception:
             pass
         raise
