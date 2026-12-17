@@ -63,8 +63,10 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 - `discovery.py` 使用 mDNS 和两个临时身份。双方重启后必须在新端口上重新连接，不得重放之前的文本。
 - `native.py` 启动独立 Xvfb 和无头 Sway 会话。去掉 `--wayland` 可测两个 X11 会话，去掉 `--mdns` 可改用回环直连。测试包括启动基准、暂停恢复、敏感标记、双向传输和回声抑制。
 - `gnome.py` 使用 GJS、两个真实核心和内存剪贴板模拟 Shell 回调。完整 GNOME Shell 会话仍需单独验证。
-- `bundle.py` 使用独立 Xvfb、临时主目录和软件渲染器，检查从窗口启动守护进程及关闭窗口后的同步服务。生成演示截图时另加 `--screenshot <路径>`，需要 ImageMagick 和局域网多播。
-- `hosted_desktop.py` 只允许在 GitHub 托管的临时 Windows 和 macOS 运行器上写入测试剪贴板。它会拒绝在普通个人电脑上运行。macOS 使用同一份通用应用包在两种架构上验证。
+- `supervision.py` 在临时数据目录中终止测试用的同步进程，检查自动恢复后的身份、暂停状态、可信设备和消息送达。正常停止后不会重启。
+- `bundle.py` 使用独立 Xvfb、临时会话总线和主目录。发送关窗消息后检查托盘进程是否存活，从托盘暂停、继续、恢复窗口和退出，另测隐藏启动及重新打开。生成演示截图时另加 `--screenshot <路径>`，需要 ImageMagick 和局域网多播。
+- `hosted_desktop.py` 只允许在 GitHub 托管的临时 Windows 和 macOS 运行器上写入测试剪贴板。检查隐藏启动、双向传递、重新启动时唤回原窗口和避免重复发送。Windows 另测 `WM_CLOSE` 和托盘左键回调。macOS 使用同一份通用应用包在两种架构上验证。
+- `hosted_android.py` 限于 GitHub 托管运行器上的隔离容器。Android 14 与打包后的 Linux 程序通过回环网络配对。测试按 Home、从最近任务划掉、重新打开后粘贴、关闭后台和回到前台自动重连。测试不授予通知权限，不依赖实体手机。厂商省电策略和强制停止需要另外验证。
 
 带 mDNS 的测试会在局域网投放临时测试设备的广播。私有中继测试使用本机回环和临时证书，详见[中继测试说明](../server/relay/README.md#隔离验证)。
 
@@ -74,6 +76,7 @@ python3 tests/bundle.py --bundle ./result-gui/bin
 | --- | --- |
 | [Rust 与原生剪贴板](../.github/workflows/core.yml) | Linux、Windows、Intel Mac 上的 Rust 测试，格式与 Clippy，端口变更后的发现和重连，X11、Sway、GNOME 桥接及 Nix GUI 启动 |
 | [Flutter 客户端](../.github/workflows/clients.yml) | Dart 格式与分析、不同屏幕尺寸、FFI 与 CLI 配对、Nix 依赖锁和五个平台的构建。桌面包实际启动 daemon，移动端在构建时执行 CodeQL |
+| [Android 后台连接](../.github/workflows/android-background.yml) | 在主分支构建和发布校验中使用同一批 ARM64 APK 与 Linux 程序。手动复测可指定主分支中 Android 和 Linux 打包成功的 Flutter 客户端运行编号 |
 | [HarmonyOS NEXT](../.github/workflows/ohos.yml) | 校验固定 SDK 归档的 SHA-256，交叉编译 Rust，构建未签名 HAP，验证权限声明与动态依赖，运行[包内 ARM64 核心与 Linux 无界面实例、Wayland 桌面的互传测试](../apps/ohos/README.md#在-linux-上运行包内核心) |
 | [私有中继](../.github/workflows/relay.yml) | 编译上游 Iroh Relay，检查生产配置模板的 TLS 1.3 握手，关闭 mDNS 后按公钥配对并双向同步 |
 | [安全与工作流](../.github/workflows/security.yml) | RustSec 依赖审计、actionlint、ShellCheck、Python 语法及 Actions、Rust、Python、JavaScript、C/C++ 的 CodeQL |

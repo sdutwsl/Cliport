@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build-id:
-        description: Successful Flutter clients run on main
+        description: Flutter clients run on main with successful Android and Linux builds
         required: true
         type: string
 
@@ -27,9 +27,14 @@ jobs:
           BUILD_ID: ${{ inputs.build-id }}
         run: |
           [[ "$BUILD_ID" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID" | jq -e \
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID"
+          gh api "$run" | jq -e \
             '.path == ".github/workflows/clients.yml" and .head_branch == "main"
-            and (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success"'
+            and .head_repository.full_name == .repository.full_name
+            and (.event == "push" or .event == "workflow_dispatch")'
+          gh api "$run/jobs" | jq -e \
+            '[.jobs[] | select(.conclusion == "success") | .name] |
+             contains(["android", "desktop (ubuntu-24.04, linux)"])'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: 'cliport-{android-arm64-preview,linux}'
