@@ -27,7 +27,7 @@ String serviceDescription(Json state) {
   final service = state['background'] as Json? ?? {};
   final enabled = service['enabled'] == true;
   return [
-    if (service['running'] == true)
+    if (enabled && service['running'] == true)
       '后台服务运行中'
     else if (enabled && service['starting'] == true)
       '正在启动后台服务'
@@ -35,6 +35,10 @@ String serviceDescription(Json state) {
       '后台服务未运行，请在前台重新保存设置'
     else
       '仅前台连接，切换应用后会断开',
+    if (enabled &&
+        service['applied'] != null &&
+        service['applied'] == state['revision'])
+      '最新文本已在后台写入剪贴板',
     if (service['warning'] is String) service['warning'],
     if (enabled && service['notifications'] == false) '未允许显示通知，可在应用内关闭后台',
     if (enabled && service['restricted'] == true) '系统已限制此应用的后台活动',
@@ -171,7 +175,8 @@ extension _Devices on _DashboardState {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(
-                state!['background']?['running'] == true
+                state!['background']?['enabled'] == true &&
+                        state!['background']?['running'] == true
                     ? Icons.sync_rounded
                     : Icons.sync_disabled_rounded,
                 color: teal,
@@ -330,17 +335,26 @@ extension _Devices on _DashboardState {
           const SizedBox(height: 6),
           const Text('请核对两台设备显示的配对码。只有两边都确认后，才会开始同步。', style: detailStyle),
           const SizedBox(height: 8),
-          Text(
-            peer['code'],
-            semanticsLabel: "配对码 ${peer['code']}",
-            style: const TextStyle(
-              fontSize: 34,
-              letterSpacing: 7,
-              color: teal,
-              fontWeight: FontWeight.bold,
+          // Keep the six digits distinct from the selectable public key.
+          // Android otherwise exposes only the value of the merged node.
+          Semantics(
+            container: true,
+            label: "配对码 ${peer['code']}",
+            excludeSemantics: true,
+            child: Text(
+              peer['code'],
+              style: const TextStyle(
+                fontSize: 34,
+                letterSpacing: 7,
+                color: teal,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
-          SelectableText(peer['id'], style: detailStyle),
+          Semantics(
+            container: true,
+            child: SelectableText(peer['id'], style: detailStyle),
+          ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 10,

@@ -75,6 +75,9 @@ void main() {
       await tester.pumpWidget(Cliport(client: client));
       await tester.pumpAndSettle();
       expect(find.text('023450'), findsOneWidget);
+      await tester.ensureVisible(find.text('023450'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('配对码 023450'), findsOneWidget);
       final confirm = find.text('配对码一致');
       await tester.ensureVisible(confirm);
       await tester.pumpAndSettle();
@@ -118,6 +121,35 @@ void main() {
     expect(client.options['close_to_tray'], isFalse);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'saving settings respects a background stop from the notification',
+    (tester) async {
+      final client = Demo();
+      client.options['background'] = true;
+      Widget page(bool enabled) => MaterialApp(
+        home: Scaffold(
+          body: Settings(
+            client: client,
+            state: {
+              'background': {'enabled': enabled},
+            },
+            tray: false,
+            onSave: client.configure,
+            onClear: () async {},
+          ),
+        ),
+      );
+      await tester.pumpWidget(page(true));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(page(false));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(client.options['background'], isFalse);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('pause blocks sends and resuming preserves the draft', (
     tester,

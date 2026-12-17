@@ -226,6 +226,9 @@ def run(root, stack):
         time.sleep(2)
         launch()
         find("1 台设备已连接")
+        # This indicator is keyed to the exact revision applied by the Kotlin
+        # service. A foreground-only clipboard write cannot satisfy it.
+        find("最新文本已在后台写入剪贴板")
         tap("发送\nTab")
         tap("粘贴")
         find(marker)

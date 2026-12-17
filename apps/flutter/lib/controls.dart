@@ -309,6 +309,20 @@ class _SettingsState extends State<Settings> {
   };
   final form = GlobalKey<FormState>();
 
+  @override
+  void didUpdateWidget(covariant Settings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The notification can stop the service while the settings form stays
+    // open. Saving an unrelated change must not undo that decision.
+    final wasEnabled = oldWidget.state['background']?['enabled'];
+    final enabled = widget.state['background']?['enabled'];
+    if (enabled is bool &&
+        wasEnabled != enabled &&
+        options['background'] == wasEnabled) {
+      options['background'] = enabled;
+    }
+  }
+
   void save() {
     if (form.currentState!.validate()) widget.onSave(options);
   }

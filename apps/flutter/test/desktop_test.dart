@@ -77,6 +77,19 @@ void main() {
       for (final detail in ['运行中', '未允许显示通知', '限制', '省电']) {
         expect(status, contains(detail));
       }
+      final state = {
+        'background': {'enabled': true, 'running': true, 'applied': 'peer/2'},
+        'revision': 'peer/2',
+      };
+      expect(serviceDescription(state), contains('已在后台写入'));
+      state['revision'] = 'peer/3';
+      expect(serviceDescription(state), isNot(contains('已在后台写入')));
+      expect(
+        serviceDescription({
+          'background': {'enabled': false, 'running': true},
+        }),
+        contains('仅前台'),
+      );
     },
   );
 }
