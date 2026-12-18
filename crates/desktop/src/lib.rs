@@ -138,6 +138,46 @@ fn fingerprint(content: &Content) -> blake3::Hash {
     }
 }
 
+// The Wayland selection can become visible after apply() returns. An immediate
+// read can still see the old owner, or no owner. Remember the intended write
+// alongside the native read-back (which can normalize HTML or re-encode PNG).
+struct ClipboardBaseline {
+    sampled: Option<blake3::Hash>,
+    written: Option<blake3::Hash>,
+}
+
+impl ClipboardBaseline {
+    fn new(sampled: Option<&Content>, written: Option<&Content>) -> Self {
+        Self {
+            sampled: sampled.map(fingerprint),
+            written: written.map(fingerprint),
+        }
+    }
+
+    fn observe(&mut self, content: Option<&Content>) -> bool {
+        let key = content.map(fingerprint);
+        if key == self.sampled {
+            return false;
+        }
+        if key.is_none() {
+            // A transient empty selection while ownership changes must not
+            // forget either representation of a write.
+            if self.written.is_none() {
+                self.sampled = None;
+            }
+            return false;
+        }
+        self.sampled = key;
+        if key == self.written {
+            return false;
+        }
+        // After another local copy the user can intentionally copy the same
+        // text or file again. No content or long-lived hash history is kept.
+        self.written = None;
+        true
+    }
+}
+
 fn baseline(
     monitor: &mut monitor::Monitor,
     board: &mut impl ClipboardAdapter,
@@ -169,7 +209,7 @@ pub async fn run(
         };
         let mut resample = first.is_none();
         let mut retry = resample && !engine.paused();
-        let mut previous = first.flatten().as_ref().map(fingerprint);
+        let mut previous = ClipboardBaseline::new(first.flatten().as_ref(), None);
         ready.notify_one();
         loop {
             let changed = runtime.block_on(async {
@@ -190,8 +230,9 @@ pub async fn run(
                 // A resume notification carries None. Sample its baseline immediately,
                 // even on an idle clipboard, so the next copy will be recognized.
                 let update = changes.borrow_and_update().clone();
-                let readback = if let Some(value) = update {
-                    if let Err(e) = board.apply(&value.content) {
+                let written = update.as_ref().map(|value| &value.content);
+                let readback = if let Some(content) = written {
+                    if let Err(e) = board.apply(content) {
                         engine.warn(format!("clipboard write failed: {e}"));
                         resample = true;
                         retry = true;
@@ -203,7 +244,7 @@ pub async fn run(
                 };
                 resample = readback.is_none();
                 retry = resample;
-                previous = readback.flatten().as_ref().map(fingerprint);
+                previous = ClipboardBaseline::new(readback.flatten().as_ref(), written);
                 continue;
             }
             let Ok(item) = board.snapshot() else {
@@ -215,9 +256,7 @@ pub async fn run(
                 resample = true;
                 continue;
             }
-            let key = item.as_ref().map(fingerprint);
-            let fresh = key != previous && !resample;
-            previous = key;
+            let fresh = previous.observe(item.as_ref()) && !resample;
             resample = false;
             if fresh && let Some(content) = item {
                 let transfer = engine.publish(content, false);
@@ -231,4 +270,40 @@ pub async fn run(
         Ok(())
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_file_ownership_is_not_a_new_copy() {
+        let old = Content::Clip(Clip::text("before"));
+        let received = Content::File("inbox/received.txt".into());
+        for snapshot in [Some(&old), None, Some(&received)] {
+            let mut selection = ClipboardBaseline::new(snapshot, Some(&received));
+            assert!(!selection.observe(snapshot));
+            assert!(!selection.observe(None));
+            assert!(!selection.observe(Some(&received)));
+            assert!(!selection.observe(Some(&received)));
+            assert!(selection.observe(Some(&old)));
+            assert!(selection.observe(Some(&received)));
+        }
+    }
+
+    #[test]
+    fn native_conversion_and_delayed_text_are_both_suppressed() {
+        let written = Content::Clip(Clip::text("line\nnext"));
+        let native = Content::Clip(Clip::text("line\r\nnext"));
+        let mut selection = ClipboardBaseline::new(Some(&native), Some(&written));
+        assert!(!selection.observe(Some(&native)));
+        assert!(!selection.observe(None));
+        assert!(!selection.observe(Some(&native)));
+        assert!(!selection.observe(Some(&written)));
+        let local = Content::Clip(Clip::text("new"));
+        assert!(selection.observe(Some(&local)));
+        assert!(!selection.observe(Some(&local)));
+        assert!(!selection.observe(None));
+        assert!(selection.observe(Some(&local)));
+    }
 }
