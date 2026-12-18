@@ -62,9 +62,10 @@ def run(bundle, root, stack, screenshot):
     assert address.startswith(f"unix:path={root}/bus")
     env["DBUS_SESSION_BUS_ADDRESS"] = address
     support = root / 'data/dev.sdutwsl.cliport'
-    if screenshot:
-        support.mkdir(parents=True)
-        (support / 'preferences.json').write_text(json.dumps({'name':'Studio'}))
+    support.mkdir(parents=True)
+    # Only the optional demo screenshot needs to advertise test identities.
+    settings = {'name': 'Studio'} if screenshot else {'mdns': False}
+    (support / 'preferences.json').write_text(json.dumps(settings))
     xorg = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
                     stdout=sp.PIPE, env=env)
     stack.callback(terminate, xorg)
@@ -209,14 +210,18 @@ def run(bundle, root, stack, screenshot):
         # Only change the GUI preferences inside this test's temporary home.
         assert (support / "window.lock").is_file()
         (support / "preferences.json").write_text(json.dumps({"close_to_tray": False, "mdns": False}))
-        window = sp.Popen([executable], env=env)
-        stack.callback(terminate, window)
-        assert not wait(started, 24)["mdns"]
-        wait(lambda: visible() == 1)
-        assert visible("close") == 1
-        assert window.wait(timeout=15) == 0
-        wait(lambda: cli("status", check=False) is None)
-        print("Disabling close-to-tray made X stop the daemon and exit", flush=True)
+        # Close as soon as each window appears, including while a frame is
+        # still in flight on the raster thread.
+        for _ in range(3):
+            window = sp.Popen([executable], env=env)
+            stack.callback(terminate, window)
+            assert not wait(started, 24)["mdns"]
+            wait(lambda: visible() == 1)
+            assert visible("close") == 1
+            code = window.wait(timeout=15)
+            assert code == 0, f"X with close-to-tray disabled returned {code}"
+            wait(lambda: cli("status", check=False) is None)
+        print("Three clean X exits with close-to-tray disabled passed", flush=True)
     finally:
         cli("stop", check=False)
         wait(lambda: cli("status", check=False) is None)

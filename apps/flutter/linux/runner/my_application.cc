@@ -7,6 +7,7 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  GWeakRef engine;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -42,6 +43,7 @@ static void my_application_activate(GApplication* application) {
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  g_weak_ref_set(&self->engine, fl_view_get_engine(view));
   GdkRGBA background_color;
   // Background defaults to black, override it here if necessary, e.g. #00000000
   // for transparent.
@@ -93,9 +95,14 @@ static void my_application_startup(GApplication* application) {
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application shutdown.
+  MyApplication* self = MY_APPLICATION(application);
+  // Flutter's exitApplication detaches the GTK window without destroying its
+  // implicit view. Stop its engine on the platform thread before Mesa's exit
+  // handlers can tear down GL while the raster thread is finishing a frame.
+  g_autoptr(GObject) engine = G_OBJECT(g_weak_ref_get(&self->engine));
+  if (engine != nullptr) {
+    g_object_run_dispose(engine);
+  }
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
@@ -107,6 +114,11 @@ static void my_application_dispose(GObject* object) {
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
+static void my_application_finalize(GObject* object) {
+  g_weak_ref_clear(&MY_APPLICATION(object)->engine);
+  G_OBJECT_CLASS(my_application_parent_class)->finalize(object);
+}
+
 static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
   G_APPLICATION_CLASS(klass)->local_command_line =
@@ -114,9 +126,12 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
   G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
+  G_OBJECT_CLASS(klass)->finalize = my_application_finalize;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication* self) {
+  g_weak_ref_init(&self->engine, nullptr);
+}
 
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems
