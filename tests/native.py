@@ -28,59 +28,45 @@ def terminate(child):
             child.wait()
 
 
-class Instance:
-    def __init__(self, root, name, stack, wayland, *, binary, mdns):
-        self.wayland = wayland
-        self.stack = stack
-        self.dir = root / name
-        runtime = root / (name + "-runtime")
-        runtime.mkdir(mode=0o700)
-        self.env = {k: v for k, v in os.environ.items() if k not in
-                    ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY", "CLIPORT_RELAY")}
-        self.env.update(XDG_RUNTIME_DIR=str(runtime))
-        if wayland:
-            config = runtime / "sway.conf"
-            config.write_text("xwayland disable\noutput * resolution 800x600\n")
-            self.env.update(XDG_SESSION_TYPE="wayland", WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
-            compositor = self.spawn(["sway", "-c", str(config)])
-            socket = wait(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None))
-            self.env["WAYLAND_DISPLAY"] = socket.name
-            # The display socket can appear seconds before wlroots exposes a seat.
-            ipc = wait(lambda: next((p for p in runtime.glob("sway-ipc.*.sock") if p.is_socket()), None))
-            def seat_ready():
-                if compositor.poll() is not None:
-                    raise RuntimeError(f"Sway exited during startup ({compositor.returncode})")
-                # swaymsg has its own short IPC timeout. On a cold runner Sway
-                # can still be initializing even after both sockets exist.
-                try:
-                    result = sp.run(["swaymsg", "-s", str(ipc), "-r", "-t", "get_seats"],
-                                    env=self.env, capture_output=True, timeout=6)
-                except sp.TimeoutExpired:
-                    return False
-                return result.returncode == 0 and bool(json.loads(result.stdout))
+def start_wayland(env, stack, resolution="800x600"):
+    """Start a private compositor and return its IPC path for this test only."""
+    runtime = Path(env["XDG_RUNTIME_DIR"])
+    config = runtime / "sway.conf"
+    config.write_text(f"xwayland disable\noutput * resolution {resolution}\n")
+    env.update(XDG_SESSION_TYPE="wayland", WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
+    compositor = sp.Popen(["sway", "-c", str(config)], env=env)
+    stack.callback(terminate, compositor)
+    socket = wait(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None))
+    env["WAYLAND_DISPLAY"] = socket.name
+    # The display socket can appear seconds before wlroots exposes a seat.
+    ipc = wait(lambda: next((p for p in runtime.glob("sway-ipc.*.sock") if p.is_socket()), None))
 
-            wait(seat_ready, seconds=25)
-        else:
-            child = self.spawn(["Xvfb", "-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"], stdout=sp.PIPE)
-            number = child.stdout.readline().decode().strip()
-            assert number.isdigit()
-            self.env["DISPLAY"] = ":" + number
-        self.copy("private at startup")
-        wait(lambda: self.paste() == b"private at startup")
-        self.cmd = [binary, "--data-dir", str(self.dir)]
-        self.daemon = self.spawn([*self.cmd, "daemon", "--name", name, "--receive-files", "--share-files",
-                                  *([] if mdns else ["--no-mdns"])])
-        wait(lambda: (self.dir / "control").exists())
-        self.id = self.call("status")["id"]
+    def seat_ready():
+        if compositor.poll() is not None:
+            raise RuntimeError(f"Sway exited during startup ({compositor.returncode})")
+        # swaymsg has its own short IPC timeout. On a cold runner Sway
+        # can still be initializing even after both sockets exist.
+        try:
+            result = sp.run(["swaymsg", "-s", str(ipc), "-r", "-t", "get_seats"],
+                            env=env, capture_output=True, timeout=6)
+        except sp.TimeoutExpired:
+            return False
+        return result.returncode == 0 and bool(json.loads(result.stdout))
+
+    wait(seat_ready, seconds=25)
+    return ipc
+
+
+class PrivateClipboard:
+    def __init__(self, env, stack, wayland):
+        self.env = env
+        self.stack = stack
+        self.wayland = wayland
 
     def spawn(self, argv, **kwargs):
         proc = sp.Popen(argv, env=self.env, **kwargs)
         self.stack.callback(terminate, proc)
         return proc
-
-    def call(self, *args):
-        assert self.daemon.poll() is None
-        return json.loads(sp.check_output([*self.cmd, *args], env=self.env, timeout=15))
 
     def copy(self, text, mime="text/plain", sensitive=False):
         cmd = ["wl-copy", "--foreground", "--type", mime] if self.wayland else [
@@ -97,6 +83,36 @@ class Instance:
         cmd = ["wl-paste", "-n", "--type", mime] if self.wayland else [
             "xclip", "-selection", "clipboard", "-out", "-target", "UTF8_STRING" if mime == "text/plain" else mime]
         return sp.run(cmd, env=self.env, capture_output=True, timeout=6).stdout
+
+
+class Instance(PrivateClipboard):
+    def __init__(self, root, name, stack, wayland, *, binary, mdns):
+        self.dir = root / name
+        runtime = root / (name + "-runtime")
+        runtime.mkdir(mode=0o700)
+        env = {k: v for k, v in os.environ.items() if k not in
+               ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "SWAYSOCK", "I3SOCK",
+                "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY", "CLIPORT_RELAY")}
+        super().__init__(env, stack, wayland)
+        self.env.update(XDG_RUNTIME_DIR=str(runtime))
+        if wayland:
+            start_wayland(self.env, stack)
+        else:
+            child = self.spawn(["Xvfb", "-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"], stdout=sp.PIPE)
+            number = child.stdout.readline().decode().strip()
+            assert number.isdigit()
+            self.env["DISPLAY"] = ":" + number
+        self.copy("private at startup")
+        wait(lambda: self.paste() == b"private at startup")
+        self.cmd = [binary, "--data-dir", str(self.dir)]
+        self.daemon = self.spawn([*self.cmd, "daemon", "--name", name, "--receive-files", "--share-files",
+                                  *([] if mdns else ["--no-mdns"])])
+        wait(lambda: (self.dir / "control").exists())
+        self.id = self.call("status")["id"]
+
+    def call(self, *args):
+        assert self.daemon.poll() is None
+        return json.loads(sp.check_output([*self.cmd, *args], env=self.env, timeout=15))
 
 
 def run(root, stack, options):
@@ -143,20 +159,29 @@ def run(root, stack, options):
     a.copy("123456")
     time.sleep(1)
     assert b.paste() == guarded
-    a.copy("<b>hello</b>", "text/html")
-    wait(lambda: b"hello" in b.paste("text/html"))
     png = Path("apps/flutter/assets/mark.png").read_bytes()
-    b.copy(png, "image/png")
-    wait(lambda: a.paste("image/png").startswith(b"\x89PNG"))
-    sample = root / "example.txt"
-    sample.write_text("stream a copied file")
-    a.copy(sample.as_uri() + "\r\n", "text/uri-list")
-    saved = wait(lambda: b.call("read").get("file"))
-    assert Path(saved).read_bytes() == sample.read_bytes()
-    wait(lambda: b"example.txt" in b.paste("text/uri-list"))
+    # Alternate formats and owners. A receiving desktop must never publish
+    # its own inbox path as another file transfer.
+    rounds = 3
+    for i in range(rounds):
+        html = f"<b>hello {i}</b>"
+        a.copy(html, "text/html")
+        wait(lambda: html.encode() in b.paste("text/html"))
+        b.copy(png, "image/png")
+        wait(lambda: a.paste("image/png").startswith(b"\x89PNG"))
+        sample = root / f"example-{i}.txt"
+        sample.write_text(f"stream a copied file {i}")
+        a.copy(sample.as_uri() + "\r\n", "text/uri-list")
+        saved = wait(lambda: b.call("read").get("file"))
+        assert Path(saved).read_bytes() == sample.read_bytes()
+        wait(lambda: sample.name.encode() in b.paste("text/uri-list"))
     time.sleep(1.2)
-    assert a.call("status")["sent"] == 3
-    assert b.call("status")["sent"] == 2
+    expected = (1 + 2 * rounds, 1 + rounds)
+    for peer, counts in [(a, expected), (b, expected[::-1])]:
+        state = peer.call("status")
+        observed = state["sent"], state["received"]
+        assert observed == counts, (peer.dir.name, observed, counts)
+    assert not a.call("inbox")
     a.call("revoke", b.id)
     a.call("stop")
     b.call("stop")

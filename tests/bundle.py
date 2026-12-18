@@ -10,7 +10,7 @@ import subprocess as sp
 import tempfile
 import time
 
-from native import wait, terminate
+from native import PrivateClipboard, start_wayland, wait, terminate
 
 
 def idle_cpu(*pids):
@@ -26,11 +26,31 @@ def idle_cpu(*pids):
     return [(ticks(pid) - first) / total for pid, first in zip(pids, initial)]
 
 
-def run(bundle, root, stack, screenshot):
+def wayland_windows(env, ipc, pid, action):
+    def sway(*args):
+        return json.loads(sp.check_output(["swaymsg", "-s", ipc, "-r", "-t", *args], env=env, timeout=6))
+
+    def windows(node):
+        if node.get("pid") == pid and node.get("visible"):
+            yield node["id"]
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            yield from windows(child)
+
+    ids = list(windows(sway("get_tree")))
+    if action == "close":
+        # Sway sends xdg_toplevel.close to this native Wayland window.
+        for ident in ids:
+            reply, = sway("command", f"[con_id={ident}] kill")
+            assert reply["success"], reply
+    return len(ids)
+
+
+def run(bundle, root, stack, screenshot, wayland=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('CLIPORT_', 'DBUS_')) and
-           k not in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK')}
+           k not in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK')}
     env.update(HOME=str(root), XDG_DATA_HOME=str(root / 'data'), XDG_CONFIG_HOME=str(root / 'config'),
-               XDG_RUNTIME_DIR=str(root), XDG_CACHE_HOME=str(root / 'cache'), GDK_BACKEND="x11",
+               XDG_RUNTIME_DIR=str(root), XDG_CACHE_HOME=str(root / 'cache'),
+               GDK_BACKEND="wayland" if wayland else "x11",
                DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/absent",
                LIBGL_ALWAYS_SOFTWARE="1", NO_AT_BRIDGE='1')
     if mesa := os.environ.get('CLIPORT_TEST_MESA'):
@@ -46,9 +66,6 @@ def run(bundle, root, stack, screenshot):
                    __GLX_VENDOR_LIBRARY_NAME="mesa", GALLIUM_DRIVER="llvmpipe",
                    LD_LIBRARY_PATH=os.pathsep.join(libraries),
                    LIBGL_DRIVERS_PATH=str(lib / 'dri'))
-    probe = root / "window"
-    flags = sp.check_output(["pkg-config", "--cflags", "--libs", "x11"], text=True)
-    sp.run(["cc", Path(__file__).with_name("window.c"), "-o", probe, *shlex.split(flags)], check=True)
     # Expose only the temporary session bus, without host service activation.
     config = root / "dbus.conf"
     config.write_text(f"""<busconfig><type>session</type><listen>unix:path={root}/bus</listen>
@@ -66,12 +83,19 @@ def run(bundle, root, stack, screenshot):
     # Only the optional demo screenshot needs to advertise test identities.
     settings = {'name': 'Studio'} if screenshot else {'mdns': False}
     (support / 'preferences.json').write_text(json.dumps(settings))
-    xorg = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
-                    stdout=sp.PIPE, env=env)
-    stack.callback(terminate, xorg)
-    number = xorg.stdout.readline().decode().strip()
-    assert number.isdigit()
-    env['DISPLAY'] = ':' + number
+    if wayland:
+        ipc = start_wayland(env, stack, "1280x720")
+    else:
+        probe = root / "window"
+        flags = sp.check_output(["pkg-config", "--cflags", "--libs", "x11"], text=True)
+        sp.run(["cc", Path(__file__).with_name("window.c"), "-o", probe, *shlex.split(flags)], check=True)
+        xorg = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+                        stdout=sp.PIPE, env=env)
+        stack.callback(terminate, xorg)
+        number = xorg.stdout.readline().decode().strip()
+        assert number.isdigit()
+        env['DISPLAY'] = ':' + number
+    clipboard = PrivateClipboard(env, stack, wayland)
     binary = bundle / "cliport-daemon"
     assert binary.is_file()
     executable = bundle / "cliport-ui" if (bundle / "cliport-ui").exists() else bundle / "cliport"
@@ -125,13 +149,16 @@ def run(bundle, root, stack, screenshot):
             peer.wait(timeout=10)
         def visible(action="count"):
             assert window.poll() is None, f'window exited unexpectedly ({window.returncode})'
+            if wayland:
+                return wayland_windows(env, ipc, window.pid, action)
             return int(sp.check_output([probe, env['DISPLAY'], action], env=env))
 
         wait(lambda: visible() == 1)
         assert visible("close") == 1
         wait(lambda: visible() == 0)
         assert cli("status")["pid"] == state["pid"]
-        print("WM_DELETE_WINDOW hid the window and kept the tray process alive", flush=True)
+        close = "xdg_toplevel.close" if wayland else "WM_DELETE_WINDOW"
+        print(f"{close} hid the window and kept the tray process alive", flush=True)
         sp.run([executable], env=env, check=True, timeout=15)
         wait(lambda: visible() == 1)
         assert cli("status")["pid"] == state["pid"]
@@ -175,21 +202,23 @@ def run(bundle, root, stack, screenshot):
         wait(lambda: any(p["id"] == other["id"] and p["online"] for p in cli("status")["trusted"]))
         ack = sp.check_output([binary, *args, "send"], input=b"while hidden", env=env, timeout=12)
         assert json.loads(ack)["delivered"] == 1
-        wait(lambda: (cli("read") or {}).get('text') == "while hidden")
+        wait(lambda: clipboard.paste() == b"while hidden")
+        clipboard.copy("from the hidden desktop")
+        wait(lambda: (cli(*args, "read") or {}).get("text") == "from the hidden desktop")
         if Path("/proc/self/stat").is_file():
             gui, daemon = idle_cpu(window.pid, state["pid"])
             print(f"Hidden and paired over 4 s, GUI {gui:.2%}, daemon {daemon:.2%} of one CPU", flush=True)
         assert visible() == 0
         click("显示 Cliport")
         wait(lambda: visible() == 1)
-        print("Tray pause, resume, sync while hidden and restore passed", flush=True)
+        print("Tray pause, resume, two-way clipboard sync while hidden and restore passed", flush=True)
         terminate(window)
         assert cli("status")['id'] == state['id']
         print("The daemon survived an unexpected GUI exit", flush=True)
 
-        # Exercise shutdown just after showing the window (a frame may still
-        # be rendering), and while it is hidden. Repeat on a fresh daemon.
-        for show in (True, False, True):
+        # A hidden launch must be usable before mapping a window. Also quit
+        # during the first visible frame and after hiding the window again.
+        for mode in ("show", "background", "hide"):
             window = sp.Popen([executable, "--background"], env=env)
             stack.callback(terminate, window)
             assert wait(started, 24)["id"] == state["id"]
@@ -197,11 +226,24 @@ def run(bundle, root, stack, screenshot):
             wait(lambda: "停止同步并退出" in tray("GetLayout", "0", "-1", "[]"))
             layout = tray("GetLayout", "0", "-1", "[]")
             wait(lambda: visible() == 0)
-            if show:
+            if mode != "background":
                 click("显示 Cliport")
                 wait(lambda: visible() == 1)
+            if mode == "hide":
+                assert visible("close") == 1
+                wait(lambda: visible() == 0)
+            if mode == "background":
+                click("暂停 / 继续同步")
+                wait(lambda: cli("status")["paused"])
+                click("暂停 / 继续同步")
+                wait(lambda: not cli("status")["paused"])
+                assert visible() == 0
             click("停止同步并退出")
-            code = window.wait(timeout=15)
+            try:
+                code = window.wait(timeout=15)
+            except sp.TimeoutExpired as error:
+                alive = cli("status", check=False) is not None
+                raise AssertionError(f"Tray exit timed out ({mode}, daemon alive={alive})") from error
             assert code == 0, f"Explicit exit returned {code}"
             wait(lambda: cli("status", check=False) is None)
             time.sleep(1.2)
@@ -230,7 +272,9 @@ def run(bundle, root, stack, screenshot):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle", type=Path, default=Path("apps/flutter/build/linux/x64/release/bundle"))
-    parser.add_argument("--screenshot", type=Path)
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--screenshot", type=Path)
+    display.add_argument("--wayland", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as home, ExitStack() as scope:
-        run(args.bundle.absolute(), Path(home), scope, args.screenshot)
+        run(args.bundle.absolute(), Path(home), scope, args.screenshot, args.wayland)

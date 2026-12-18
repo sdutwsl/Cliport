@@ -58,6 +58,7 @@ jobs:
           app=$(nix build --no-link --print-out-paths --file nixos/default.nix)
           python3 tests/peers.py --bin "$app/bin/cliport-daemon"
           nix develop -c python3 tests/bundle.py --bundle "$app/bin"
+          nix develop -c python3 tests/bundle.py --wayland --bundle "$app/bin"
       - name: Reject a substituted archive
         run: |
           mkdir probe

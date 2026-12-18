@@ -11,10 +11,11 @@ opts=(-o "Dir::Cache::archives=$root/debs" -o "Dir::State::lists=$root/lists"
       -o Debug::NoLocking=1 -o APT::Get::List-Cleanup=0 -o Acquire::Retries=3)
 apt-get "${opts[@]}" update
 apt-get "${opts[@]}" -y --download-only --no-install-recommends install \
-  libayatana-appindicator3-dev libgtk-3-dev libegl-mesa0 libgl1-mesa-dri
+  libayatana-appindicator3-dev libgtk-3-dev libegl-mesa0 libgl1-mesa-dri xclip
 for file in "$root"/debs/*.deb; do
   test -f "$file" && dpkg-deb -x "$file" "$root"
 done
+echo "$root/usr/bin" >> "$GITHUB_PATH"
 # Some .pc files use absolute includedir/libdir or compiler flags and bypass prefix.
 find "$root/usr" -type f -name '*.pc' -exec sed -i "s|/usr|$root/usr|g" {} +
 lib="$root/usr/lib/x86_64-linux-gnu"

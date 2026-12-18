@@ -65,6 +65,7 @@ class _DashboardState extends State<Dashboard>
   bool sending = false;
   bool tray = false;
   bool hidden = false;
+  bool firstFrameDeferred = false;
   bool quitting = false;
   bool get nativeDesktop => desktop && client is NativeClient;
   StreamSubscription<void>? activations;
@@ -89,6 +90,13 @@ class _DashboardState extends State<Dashboard>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (nativeDesktop) {
+      if (widget.background && Platform.isLinux) {
+        // GTK leaves the window unmapped at login. A Wayland compositor
+        // cannot release buffers for it until the user opens the window.
+        WidgetsBinding.instance.deferFirstFrame();
+        firstFrameDeferred = true;
+        hidden = true;
+      }
       windowManager.addListener(this);
       activations = DesktopInstance.activations.listen((_) => showWindow());
       unawaited(setupTray());
@@ -139,11 +147,12 @@ class _DashboardState extends State<Dashboard>
       if (!mounted || quitting) return;
       trayManager.addListener(this);
       setState(() => tray = true);
-      if (widget.background) await hideWindow();
+      if (widget.background && !Platform.isLinux) await hideWindow();
     } on Exception {
       // Without a tray, keep a taskbar entry so X cannot strand the user.
       if (widget.background) {
         await windowManager.show();
+        resumeWindow();
         await windowManager.minimize();
       }
     }
@@ -179,6 +188,10 @@ class _DashboardState extends State<Dashboard>
   void resumeWindow() {
     if (!hidden || quitting) return;
     hidden = false;
+    if (firstFrameDeferred) {
+      firstFrameDeferred = false;
+      WidgetsBinding.instance.allowFirstFrame();
+    }
     startPolling();
     unawaited(refresh());
   }
