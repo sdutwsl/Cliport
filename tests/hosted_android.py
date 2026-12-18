@@ -116,7 +116,7 @@ def find(text, seconds=28):
     try:
         return wait(search, seconds)
     except TimeoutError as error:
-        raise TimeoutError("Missing UI element " + text) from error
+        raise TimeoutError("Missing UI element " + re.sub(r"\d{6}", "<redacted>", text)) from error
 
 
 def tap(text):
@@ -160,11 +160,18 @@ def pair(peer):
     tap("请求配对")
     pending, = wait(lambda: peer("status")["pending"], 30)
     assert pending["platform"] == "Android"
+    # On short screens the approval button can sit behind the snackbar or
+    # partially under the navigation bar. Bring the complete panel into view.
+    shell("input", "swipe", "370", "845", "370", "500", "350")
     # Require the code from the real Flutter accessibility tree, not just a
     # pending record on the daemon. Both endpoints still approve explicitly.
     find("配对码 " + pending["code"])
     peer("approve", pending["id"], pending["code"])
     tap("配对码一致")
+    # The tap and the remote's trust transaction run on different event
+    # loops. The participant must appear before we can require one peer.
+    trusted, = wait(lambda: peer("status")["trusted"], 20)
+    assert trusted["id"] == pending["id"]
     wait(lambda: connected(peer), 20)
     find("1 台设备已连接")
     print("Both peers confirmed matching codes and connected")
