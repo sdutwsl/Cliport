@@ -220,7 +220,9 @@ def background(peer, pid, stage, offsets):
 
 def run(root, stack):
     boot(root, stack)
-    peer = Peer(stack, root, "/suite/cliport/cliport-daemon", "Cliport-TestFixture")
+    binary = "/suite/cliport/cliport-daemon"
+    name = "Cliport-TestFixture"
+    peer = Peer(stack, root, binary, name)
     try:
         enable()
         pair(peer)
@@ -229,7 +231,17 @@ def run(root, stack):
         time.sleep(3)
         background(peer, pid, "home", [0, 15, 40, 75, 135, 180])
         remove_from_recents()
-        marker = background(peer, pid, "removed", [0, 15, 45])
+        background(peer, pid, "removed", [0, 15, 45])
+        # No mDNS or relay in this isolated test. Restart the desktop on its
+        # saved address while Android has no activity in the recents list.
+        old_id, port = peer.id, peer.port
+        peer.stop()
+        assert service() and shell("pidof", APP) == pid
+        peer = Peer(stack, root, binary, name, "--port", str(port))
+        assert peer.id == old_id and peer.port == port
+        wait(lambda: connected(peer), 60)
+        marker = background(peer, pid, "desktop restart", [0])
+        print("Android reconnected after desktop restart without reopening the activity")
         time.sleep(2)
         launch()
         find("1 台设备已连接")

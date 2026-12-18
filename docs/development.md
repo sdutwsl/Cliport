@@ -67,7 +67,7 @@ python3 tests/bundle.py --wayland --bundle ./result-gui/bin
 - `supervision.py` 在临时数据目录中终止测试用的同步进程，检查自动恢复后的身份、暂停状态、可信设备和消息送达。正常停止后不会重启。
 - `bundle.py` 使用独立 Xvfb 或原生 Wayland 会话（无头 Sway，关闭 XWayland）、临时会话总线和主目录。通过窗口系统发送关窗请求，检查隐藏时的双向剪贴板同步、再次启动恢复窗口、托盘暂停和退出。再关闭「点 × 隐藏到托盘」，重复检查关窗能否正常结束应用和服务。普通测试关闭自动发现。生成演示截图时在 X11 测试中另加 `--screenshot <路径>`，需要 ImageMagick 和局域网多播。
 - `hosted_desktop.py` 只允许在 GitHub 托管的临时 Windows 和 macOS 运行器上写入测试剪贴板。检查隐藏启动、双向传递、重新启动时唤回原窗口和避免重复发送。Windows 另测 `WM_CLOSE` 和托盘左键回调。macOS 使用同一份通用应用包在两种架构上验证。`hosted_macos.sh` 还通过 XCTest 在应用内点击关闭按钮，检查 Dock 重开能否恢复原窗口。
-- `hosted_android.py` 限于 GitHub 托管运行器上的隔离容器。Android 14 与打包后的 Linux 程序通过回环网络配对。测试按 Home、从最近任务划掉、重新打开后粘贴、关闭后台和回到前台自动重连。测试不授予通知权限，不依赖实体手机。厂商省电策略和强制停止需要另外验证。
+- `hosted_android.py` 限于 GitHub 托管运行器上的隔离容器。Android 14 与打包后的 Linux 程序通过回环网络配对。测试按 Home、从最近任务划掉、桌面端重启后在后台重连、重新打开后粘贴、关闭后台和回到前台自动重连。测试不授予通知权限，不依赖实体手机。厂商省电策略和强制停止需要另外验证。
 
 带 mDNS 的测试会在局域网投放临时测试设备的广播。私有中继测试使用本机回环和临时证书，详见[中继测试说明](../server/relay/README.md#隔离验证)。
 
