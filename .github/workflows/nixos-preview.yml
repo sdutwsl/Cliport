@@ -52,7 +52,7 @@ jobs:
         run: |
           python3 nix/preview.py verified nixos "$SOURCE_SHA"
           (cd nixos && sha256sum --check SHA256SUMS)
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Run the bundled desktop and verify the daemon
         run: |
           app=$(nix build --no-link --print-out-paths --file nixos/default.nix)
